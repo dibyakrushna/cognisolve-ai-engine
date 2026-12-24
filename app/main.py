@@ -6,12 +6,13 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 
-from app.api.routes import extraction_router, health_router
+from app.api.routes import extraction_router, health_router, reasoning_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.observability.context import TraceContext, trace_scope
 from app.providers.gemini import GoogleGenAIGeminiProvider
+from app.providers.openai import OpenAIReasoningProvider
 
 logger = get_logger(__name__)
 
@@ -30,6 +31,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             retry_base_delay_seconds=settings.gemini_retry_base_delay_seconds,
             temperature=settings.gemini_temperature,
         )
+    if settings.has_openai_key and app.state.openai_provider is None:
+        assert settings.openai_api_key is not None
+        app.state.openai_provider = OpenAIReasoningProvider(
+            api_key=settings.openai_api_key.get_secret_value(),
+            model=settings.openai_model,
+            timeout_seconds=settings.openai_timeout_seconds,
+            max_retries=settings.openai_max_retries,
+            retry_base_delay_seconds=settings.openai_retry_base_delay_seconds,
+            temperature=settings.openai_temperature,
+        )
     logger.info(
         "Starting service",
         extra={
@@ -41,10 +52,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        provider = getattr(app.state, "gemini_provider", None)
-        if provider is not None:
-            await provider.close()
+        gemini_provider = getattr(app.state, "gemini_provider", None)
+        if gemini_provider is not None:
+            await gemini_provider.close()
             app.state.gemini_provider = None
+        openai_provider = getattr(app.state, "openai_provider", None)
+        if openai_provider is not None:
+            await openai_provider.close()
+            app.state.openai_provider = None
         logger.info("Shutting down service", extra={"service": settings.app_name})
 
 
@@ -60,13 +75,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
         description=(
-            "Foundation for the CogniSolve AI Question Solver Engine microservice "
-            "(Phase 1: core architecture, providers, evaluation, governance, observability)."
+            "Cognisolve AI Question Solver Engine microservice "
+            "(Phase 1 foundation, Phase 2 Gemini multimodal extraction with "
+            "extraction-only SSE streaming, and Phase 3 OpenAI reasoning & "
+            "deterministic SymPy verification complete)."
         ),
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
     app.state.gemini_provider = None
+    app.state.openai_provider = None
 
     header_name = resolved_settings.correlation_id_header
 
@@ -92,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(extraction_router)
+    app.include_router(reasoning_router)
 
     return app
 

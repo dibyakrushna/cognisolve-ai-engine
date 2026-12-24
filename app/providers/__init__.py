@@ -9,13 +9,14 @@ from app.providers.base import (
     VisionExtractionProvider,
 )
 from app.providers.gemini import GeminiProvider, GoogleGenAIGeminiProvider
-from app.providers.openai import OpenAIProvider
+from app.providers.openai import OpenAIProvider, OpenAIReasoningProvider
 
 __all__ = [
     "BaseAIProvider",
     "GeminiProvider",
     "GoogleGenAIGeminiProvider",
     "OpenAIProvider",
+    "OpenAIReasoningProvider",
     "ProviderHealth",
     "ProviderRequest",
     "ProviderResponse",

@@ -21,12 +21,12 @@ This roadmap clearly distinguishes completed work from planned phases. Do not be
 - [x] Timeouts, controlled retries, safe image processing (EXIF orientation, local size validation, PNG/JPEG/WebP resizing), and unit/API/optional live integration tests
 - [x] *Early extraction-only SSE:* `POST /api/v1/extraction/stream` shares `ExtractionService` with `POST /api/v1/extraction` (end-to-end orchestration SSE remains in Phase 4)
 
-## Phase 3 — Reasoning & Deterministic Verification (Planned)
+## Phase 3 — Reasoning & Deterministic Verification (Completed)
 
-- [ ] Concrete OpenAI adapter isolated behind `OpenAIProvider`
-- [ ] Versioned prompts separating interpretation, reasoning, final answer, explanation, and verification metadata
-- [ ] SymPy-based deterministic verification for supported mathematical questions
-- [ ] Explicit handling of unverifiable or uncertain solutions
+- [x] Concrete OpenAI adapter isolated behind `OpenAIProvider` (`OpenAIReasoningProvider`, lifespan-managed on `app.state`)
+- [x] Versioned prompts (`REASONING_PROMPT_VERSION = "1.0.0"`) separating interpretation, reasoning, final answer, explanation, assumptions/ambiguities, and non-authoritative verification metadata in a single structured OpenAI call
+- [x] SymPy-based deterministic verification (`app/verification/sympy_verifier.py`) with strict Python AST allowlist and resource bounds (equivalence, equation substitution, numeric comparison)
+- [x] Explicit handling of `VERIFIED`, `INCORRECT`, and `UNVERIFIABLE` outcomes, plus independent `POST /api/v1/reasoning` and `POST /api/v1/verify` endpoints
 
 ## Phase 4 — Orchestration & SSE Streaming (Planned)
 

@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     gemini_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-4.1"
+    openai_timeout_seconds: float = Field(default=30.0, gt=0)
+    openai_max_retries: int = Field(default=2, ge=0, le=5)
+    openai_retry_base_delay_seconds: float = Field(default=0.5, gt=0)
+    openai_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+
+    # Reasoning defaults (Phase 3)
+    reasoning_prompt_version: str = "1.0.0"
 
     # Extraction / image processing defaults (Phase 2)
     extraction_max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0)

@@ -13,6 +13,7 @@ from app.governance.interfaces import ConfiguredQualityGate, QualityGate
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
 from app.providers.gemini import GeminiProvider
 from app.providers.openai import OpenAIProvider
+from app.reasoning.service import ReasoningService
 
 
 def provide_settings(request: Request) -> Settings:
@@ -89,6 +90,18 @@ def provide_extraction_service(
     )
 
 
-def provide_openai_provider() -> OpenAIProvider | None:
-    """DI slot for future concrete OpenAIProvider adapter (Phase 3+)."""
-    return None
+def provide_openai_provider(request: Request) -> OpenAIProvider | None:
+    """Return the lifespan-managed OpenAIProvider instance from app state."""
+    return getattr(request.app.state, "openai_provider", None)
+
+
+def provide_reasoning_service(
+    settings: SettingsDep,
+    openai_provider: Annotated[OpenAIProvider | None, Depends(provide_openai_provider)],
+) -> ReasoningService:
+    """Provide the ReasoningService backed by the lifespan-managed OpenAI provider."""
+    return ReasoningService(
+        provider=openai_provider,
+        model_name=settings.openai_model,
+        prompt_version=settings.reasoning_prompt_version,
+    )

@@ -8,9 +8,9 @@ User management, authentication, billing, mobile app logic, and persistent stora
 
 ## Current Status vs Target Architecture
 
-- **Completed (Phase 1 & Phase 2):** Project skeleton, config, logging/redaction, error handling, `/health`, `/ready`, isolated `GoogleGenAIGeminiProvider` (lifespan-managed), image validation/preprocessing (PNG/JPEG/WebP, EXIF transposition, auto-resize), structured extraction, deterministic extraction validation, `POST /api/v1/extraction`, early extraction-only SSE (`POST /api/v1/extraction/stream`), and foundational contracts for evaluation, governance, and observability.
+- **Completed (Phase 1, Phase 2 & Phase 3):** Project skeleton, config, logging/redaction, error handling, `/health`, `/ready`, isolated `GoogleGenAIGeminiProvider` and `OpenAIReasoningProvider` (both lifespan-managed), image validation/preprocessing (PNG/JPEG/WebP, EXIF transposition, auto-resize), structured extraction, deterministic extraction validation, `POST /api/v1/extraction`, early extraction-only SSE (`POST /api/v1/extraction/stream`), single-call structured OpenAI reasoning (`POST /api/v1/reasoning`), safe AST-allowlisted SymPy verification (`POST /api/v1/verify`), and foundational contracts for evaluation, governance, and observability.
 - **Early Phase 5 Foundation:** Deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) using schema-validated JSONL datasets and metrics (no live fixtures, DeepEval, or answer-correctness evaluation yet).
-- **Planned (Phase 3+):** OpenAI reasoning (`app/reasoning`), SymPy verification (`app/verification`), end-to-end orchestration & full-pipeline SSE (`app/orchestration`), live DeepEval/Langfuse exporters, and runtime governance policy engines.
+- **Planned (Phase 4+):** End-to-end orchestration & full-pipeline SSE (`app/orchestration`), live DeepEval/Langfuse exporters, and runtime governance policy engines.
 
 ## Planned Pipeline Flow
 
@@ -32,12 +32,12 @@ flowchart LR
 | Module | Responsibility | Phase Status |
 | --- | --- | --- |
 | `app/core` | `pydantic-settings` config, structured logging & redaction, exceptions | Phase 1 complete |
-| `app/api` | FastAPI routers and dependency injection (no business logic) | Health, readiness, and Phase 2 extraction complete |
+| `app/api` | FastAPI routers and dependency injection (no business logic) | Health, readiness, extraction, reasoning, and verification complete |
 | `app/schemas` | Shared Pydantic v2 request/response/error/extraction-SSE contracts | Phase 1 & Phase 2 extraction SSE complete |
-| `app/providers` | Vendor-agnostic async ABCs isolating Gemini and OpenAI SDKs | `GeminiProvider` complete (lifespan-managed); `OpenAIProvider` interface only |
+| `app/providers` | Vendor-agnostic async ABCs isolating Gemini and OpenAI SDKs | `GeminiProvider` & `OpenAIProvider` complete (lifespan-managed) |
 | `app/extraction` | Multimodal OCR, image preprocessing, validation, and extraction service | Phase 2 complete |
-| `app/reasoning` | Structured question solving & explanation (OpenAI) | Reserved (Phase 3) |
-| `app/verification` | Deterministic math verification (SymPy) & consistency checks | Reserved (Phase 3) |
+| `app/reasoning` | Structured question solving & explanation (OpenAI, single call) | Phase 3 complete |
+| `app/verification` | Deterministic math verification (SymPy, AST allowlist) | Phase 3 complete |
 | `app/orchestration` | Stage coordination, retries, timeouts, and full-pipeline SSE | Reserved (Phase 4) |
 | `app/evaluation` & `evals/` | Evaluation contracts and early extraction harness | Contracts (Phase 1) + extraction harness foundation (Phase 5 scope) |
 | `app/governance` | Policy engine, guardrails, quality gates, audit decisions | Contracts only (Phase 1; runtime rollout Phase 5) |

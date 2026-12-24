@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Phase 3 — Reasoning & Deterministic Verification:**
+  - `OpenAIReasoningProvider` using official `openai.AsyncOpenAI` SDK with timeouts, bounded transient retries, nullable usage metadata, and lifespan management on `app.state.openai_provider` (`app/providers/openai.py`).
+  - Separate reasoning Pydantic v2 contracts and versioned prompt `1.0.0` (`app/reasoning/schemas.py`, `app/reasoning/prompts.py`, `app/reasoning/service.py`) executing a single structured OpenAI call per request and explicitly returning `deterministic_verified: false` / `verification_status: "not_verified"`.
+  - Safe, AST-allowlisted, resource-bounded SymPy deterministic verifier (`app/verification/schemas.py`, `app/verification/sympy_verifier.py`) supporting equivalence, equation substitution, and numeric comparison with `VERIFIED`, `INCORRECT`, and `UNVERIFIABLE` outcomes.
+  - Independent REST endpoints `POST /api/v1/reasoning` and `POST /api/v1/verify` (`app/api/routes/reasoning.py`).
+  - Added tests covering OpenAI provider, reasoning service, SymPy verification/security limits, API routes, and optional live OpenAI integration (`125 passed, 2 deselected`).
+  - Updated `docs/development-roadmap.md`, `docs/architecture.md`, `docs/api-contracts.md`, `README.md`, and `.env.example`.
+
 ### Fixed
 - **Phase 2 Audit Reconciliation & Fixes:**
   - Managed `GoogleGenAIGeminiProvider` lifecycle on `app.state` inside FastAPI `lifespan()` with graceful `close()` on shutdown and reuse across requests.
@@ -16,7 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Reconciled `docs/development-roadmap.md`, `docs/architecture.md`, `README.md`, and `docs/adr/0003-sse-typed-streaming-protocol.md` with the authoritative six-phase roadmap (extraction-only SSE delivered early in Phase 2; orchestration SSE in Phase 4; `evals/` harness aligned as early Phase 5 foundation).
 
 ### Added
-- **Phase 3 — Extraction Evaluation Harness:**
+- **Extraction Evaluation Harness (early Phase 5 foundation; originally logged as Phase 3):**
   - Versioned immutable JSONL datasets (`evals/datasets/v1/*.jsonl`) and config (`evals/configs/evaluation.yaml`).
   - Deterministic metrics under `evals/metrics/`: CER/WER/Exact/Normalized Match, math symbol accuracy & safe AST matching, MCQ accuracy, structural/uncertainty accuracy, operational telemetry, and SSE streaming validation.
   - Dataset & regression benchmark runners (`evals/runners/dataset_runner.py`, `evals/runners/benchmark_runner.py`) with timestamped non-overwriting JSON reports.
