@@ -155,6 +155,135 @@ def test_q11_expression_injection_in_substitutions_is_rejected() -> None:
 
 
 def test_arbitrary_identifiers_remain_blocked() -> None:
-    for bad in ("__import__", "os", "eval", "exec", "globals", "S2400", "foo_1"):
+    for bad in ("__import__", "os", "eval", "exec", "globals", "S2400", "foo_1", "S_{24}"):
         with pytest.raises(UnsafeExpressionError):
             safe_parse_expression(bad)
+
+
+def _make_reasoning_response(
+    *,
+    suggested_check_type: str,
+    candidate_equation: str | None = None,
+    candidate_expression: str | None = None,
+    target_expression: str | None = None,
+    equations: list[str] | None = None,
+    substitutions: dict[str, str] | None = None,
+    variable: str | None = None,
+    proposed_value: str | None = None,
+) -> "ReasoningResponse":
+    from app.reasoning.schemas import (
+        ModelVerificationHints,
+        ReasoningResponse,
+        ReasoningResult,
+        ReasoningUsageMetadata,
+        SolutionStatus,
+    )
+
+    return ReasoningResponse(
+        request_id="req-test",
+        solution_status=SolutionStatus.SOLVED,
+        reasoning=ReasoningResult(
+            interpreted_question="Test question",
+            proposed_final_answer=proposed_value,
+            verification_metadata=ModelVerificationHints(
+                suggested_check_type=suggested_check_type,
+                candidate_equation=candidate_equation,
+                candidate_expression=candidate_expression,
+                target_expression=target_expression,
+                equations=equations or [],
+                substitutions=substitutions or {},
+                variable=variable,
+                proposed_value=proposed_value,
+            ),
+        ),
+        usage=ReasoningUsageMetadata(
+            provider="openai",
+            model="test-model",
+            prompt_version="1.0.0",
+        ),
+    )
+
+
+def test_q11_postman_regression_dispatch_verifies_900_without_s24_symbol() -> None:
+    from app.orchestration.service import _build_verification_request
+
+    reasoning = _make_reasoning_response(
+        suggested_check_type="substitution",
+        candidate_equation="S_{24} = 12*(2a + 23d)",
+        equations=["6a + 69d = 225", "2a + 23d = 75"],
+        substitutions={"2a + 23d": "75"},
+        variable="S_{24}",
+        proposed_value="900",
+    )
+    req = _build_verification_request(reasoning, "req-q11")
+    assert req is not None
+    assert req.check_type == "multi_equation"
+    assert req.target_expression == "12*(2a + 23d)"
+    res = verify_math_claim(req)
+    assert res.status == VerificationStatus.VERIFIED
+
+    # Original constraint alone (no derived equation or substitution) also proves 900.
+    orig_only = verify_math_claim(
+        VerificationRequest(
+            check_type="multi_equation",
+            equations=["6*a + 69*d = 225"],
+            target_expression="12*(2*a + 23*d)",
+            proposed_answer="900",
+        )
+    )
+    assert orig_only.status == VerificationStatus.VERIFIED
+
+    # Incorrect proposed answer is rejected.
+    bad = verify_math_claim(
+        VerificationRequest(
+            check_type="multi_equation",
+            equations=["6*a + 69*d = 225"],
+            target_expression="12*(2*a + 23*d)",
+            proposed_answer="950",
+        )
+    )
+    assert bad.status == VerificationStatus.INCORRECT
+
+    # Insufficient constraints return UNVERIFIABLE (never false INCORRECT).
+    insufficient = verify_math_claim(
+        VerificationRequest(
+            check_type="multi_equation",
+            equations=["a + d = 10"],
+            target_expression="12*(2*a + 23*d)",
+            proposed_answer="900",
+        )
+    )
+    assert insufficient.status == VerificationStatus.UNVERIFIABLE
+
+
+def test_q13_postman_regression_dispatch_verifies_p_and_handles_nonzero() -> None:
+    from app.orchestration.service import _build_verification_request
+
+    reasoning = _make_reasoning_response(
+        suggested_check_type="substitution",
+        candidate_equation="a + (q - 1)*d",
+        equations=["a + (p - 1)*d = q", "a + (p + q - 1)*d = 0", "q != 0"],
+        substitutions={"a": "q + p - 1", "d": "-1", "q": "q", "p": "p"},
+        proposed_value="p",
+    )
+    req = _build_verification_request(reasoning, "req-q13")
+    assert req is not None
+    assert req.check_type == "multi_equation"
+    assert req.target_expression == "a + (q - 1)*d"
+    assert "q" not in req.substitutions and "p" not in req.substitutions
+
+    res = verify_math_claim(req)
+    assert res.status == VerificationStatus.VERIFIED
+
+    # Wrong proposed answer is rejected.
+    bad_req = req.model_copy(update={"proposed_answer": "-p"})
+    assert verify_math_claim(bad_req).status == VerificationStatus.INCORRECT
+
+    # Bare expression with no equations is never routed into equation-only substitution parsing.
+    no_eq_reasoning = _make_reasoning_response(
+        suggested_check_type="substitution",
+        candidate_equation="a + (q - 1)*d",
+        variable="a",
+        proposed_value="p",
+    )
+    assert _build_verification_request(no_eq_reasoning, "req-q13-noeq") is None

@@ -745,6 +745,20 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
             proposed_answer=request.proposed_answer,
         )
 
+    # Separate explicit nonzero constraints (e.g. "q != 0") from equality constraints.
+    eq_only_list = [e for e in raw_equations if "!=" not in e]
+    nonzero_exprs = _extract_nonzero_expressions(raw_equations)
+    raw_equations = eq_only_list
+
+    if not raw_equations:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_MULTI_EQUATION,
+            reason="No equality equations provided for multi_equation verification.",
+            proposed_answer=request.proposed_answer,
+        )
+
     parsed_eqs: list[sp.Eq] = []
     all_symbols: dict[str, sp.Symbol] = {}
     try:
@@ -1083,6 +1097,24 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
             )
         sol = solutions[0]
         evaluated_target = sp.simplify(target_expr.subs(sol))
+        extra_syms = evaluated_target.free_symbols - proposed_expr.free_symbols
+        if extra_syms:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason=(
+                    "Constraints are insufficient to uniquely determine the target expression; "
+                    f"unresolved symbol(s): {', '.join(sorted(s.name for s in extra_syms))}."
+                ),
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+                details={
+                    "target": request.target_expression,
+                    "evaluated": str(evaluated_target),
+                    "unresolved_symbols": sorted(s.name for s in extra_syms),
+                },
+            )
         equal, detail = _expressions_equal(evaluated_target, proposed_expr, request.tolerance)
         if equal is None:
             return VerificationResult(

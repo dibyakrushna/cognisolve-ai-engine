@@ -112,30 +112,93 @@ def _build_verification_request(
             request_id=request_id,
         )
 
+    # Drop trivial identity mappings (e.g., {"p": "p", "q": "q"}) that add no information.
+    clean_subs = {
+        k.strip(): v.strip()
+        for k, v in hints.substitutions.items()
+        if k.strip() and v.strip() and k.strip() != v.strip()
+    }
+
     if check_type == "multi_equation":
         eq_list = list(hints.equations)
         if not eq_list and hints.candidate_equation:
             eq_list = [p.strip() for p in hints.candidate_equation.split(";") if p.strip()]
         if not eq_list:
             return None
+        target = hints.target_expression or (
+            hints.candidate_expression
+            if hints.candidate_expression and "=" not in hints.candidate_expression
+            else None
+        )
         return VerificationRequest(
             check_type="multi_equation",
             equations=eq_list,
-            substitutions=dict(hints.substitutions),
-            target_expression=hints.target_expression,
+            substitutions=clean_subs,
+            target_expression=target,
             positive_symbols=list(hints.positive_symbols),
             proposed_answer=proposed.strip(),
             request_id=request_id,
         )
 
     if check_type == "substitution":
+        # Q13 repair: if equations are present and the model placed a bare expression
+        # (no '=') into candidate_equation / candidate_expression / target_expression,
+        # route to constrained multi_equation evaluation instead of equation-only substitution.
+        if hints.equations:
+            expr_target = (
+                hints.target_expression
+                or (
+                    hints.candidate_expression
+                    if hints.candidate_expression and "=" not in hints.candidate_expression
+                    else None
+                )
+                or (
+                    hints.candidate_equation
+                    if hints.candidate_equation and "=" not in hints.candidate_equation
+                    else None
+                )
+            )
+            if expr_target:
+                return VerificationRequest(
+                    check_type="multi_equation",
+                    equations=list(hints.equations),
+                    substitutions=clean_subs,
+                    target_expression=expr_target.strip(),
+                    positive_symbols=list(hints.positive_symbols),
+                    proposed_answer=proposed.strip(),
+                    request_id=request_id,
+                )
+
+            # Q11 repair: if variable is a LaTeX subscript label (e.g. "S_{24}") defined by
+            # candidate_equation = "S_{24} = <expr>", evaluate <expr> under the original equations
+            # without adding S_{24} to the allowed symbol set.
+            if (
+                hints.variable
+                and ("{" in hints.variable or "}" in hints.variable)
+                and hints.candidate_equation
+                and "=" in hints.candidate_equation
+            ):
+                parts = hints.candidate_equation.split("=")
+                if len(parts) == 2 and parts[0].strip() == hints.variable.strip():
+                    return VerificationRequest(
+                        check_type="multi_equation",
+                        equations=list(hints.equations),
+                        substitutions=clean_subs,
+                        target_expression=parts[1].strip(),
+                        positive_symbols=list(hints.positive_symbols),
+                        proposed_answer=proposed.strip(),
+                        request_id=request_id,
+                    )
+
         if not hints.candidate_equation or not hints.variable:
+            return None
+        if "=" not in hints.candidate_equation:
             return None
         return VerificationRequest(
             check_type="substitution",
             equation=hints.candidate_equation,
             variable=hints.variable,
-            substitutions=dict(hints.substitutions),
+            substitutions=clean_subs,
             positive_symbols=list(hints.positive_symbols),
             proposed_answer=proposed.strip(),
             request_id=request_id,
