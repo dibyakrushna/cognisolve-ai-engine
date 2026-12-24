@@ -325,3 +325,181 @@ def test_c4_2_response_schema_inspection() -> None:
         "insufficiency_reason",
     ):
         assert field in props
+
+
+# ---------------------------------------------------------------------------
+# Stage C4.2.1 — Deterministic Multipart Integrity Validation (14 cases)
+# ---------------------------------------------------------------------------
+
+
+def _multipart_q(*, dependent: bool = False) -> ExtractedQuestion:
+    return ExtractedQuestion(
+        question_id="q_mp",
+        question_text="Multipart question",
+        sub_questions=[
+            SubQuestionNode(
+                sub_question_id="q_a",
+                label="(a)",
+                text="Part A",
+                order=1,
+                relation=SubQuestionRelation.INDEPENDENT,
+            ),
+            SubQuestionNode(
+                sub_question_id="q_b",
+                label="(b)",
+                text="Part B",
+                order=2,
+                relation=(
+                    SubQuestionRelation.DEPENDENT
+                    if dependent
+                    else SubQuestionRelation.INDEPENDENT
+                ),
+                depends_on=["q_a"] if dependent else [],
+            ),
+        ],
+    )
+
+
+def _sa(
+    sid: str,
+    label: str,
+    *,
+    ans: str | None = "ok",
+    status: str = "solved",
+    depends_on: list[str] | None = None,
+) -> dict:
+    return {
+        "sub_question_id": sid,
+        "label": label,
+        "proposed_answer": ans,
+        "status": status,
+        "depends_on": depends_on or [],
+        "evidence_ids_used": [],
+        "ambiguities": [],
+    }
+
+
+async def _solve_mp(q: ExtractedQuestion, sub_answers: list[dict], *, overall: str = "solved"):
+    provider = _CapturingProvider(_base_payload(solution_status=overall, sub_answers=sub_answers))
+    svc = ReasoningService(
+        provider=provider,  # type: ignore[arg-type]
+        model_name="gpt-4.1",
+        prompt_version=REASONING_PROMPT_VERSION_V3,
+    )
+    return await svc.solve(extraction=q, reasoning_context=build_reasoning_context(q))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dependent", "sub_answers", "expected_fragment"),
+    [
+        # 1. Unknown subquestion ID
+        (False, [_sa("q_a", "(a)"), _sa("q_b", "(b)"), _sa("q_extra", "(c)")], "Unknown sub_question_id 'q_extra'"),
+        # 2. Duplicate subquestion IDs
+        (False, [_sa("q_a", "(a)"), _sa("q_a", "(a)"), _sa("q_b", "(b)")], "Duplicate sub_question_id 'q_a'"),
+        # 3. Missing expected subanswer
+        (False, [_sa("q_a", "(a)")], "Missing expected sub_answer(s): q_b"),
+        # 4. Empty subanswers for multipart question
+        (False, [], "Missing sub_answers for multipart question"),
+        # 5. Unknown dependency ID
+        (False, [_sa("q_a", "(a)"), _sa("q_b", "(b)", depends_on=["q_ghost"])], "Unknown dependency ID 'q_ghost'"),
+        # 6. Model dependency mismatch with extraction
+        (True, [_sa("q_a", "(a)"), _sa("q_b", "(b)", depends_on=[])], "Dependency mismatch for sub_answer 'q_b'"),
+        # 7. Label mismatch
+        (False, [_sa("q_a", "(a)"), _sa("q_b", "(ii)")], "Label mismatch for sub_question_id 'q_b'"),
+        # 8. Ordering mismatch
+        (False, [_sa("q_b", "(b)"), _sa("q_a", "(a)")], "ordering mismatch"),
+    ],
+)
+async def test_c4_2_1_multipart_structural_errors_downgrade_to_ambiguous(
+    dependent: bool,
+    sub_answers: list[dict],
+    expected_fragment: str,
+) -> None:
+    resp = await _solve_mp(_multipart_q(dependent=dependent), sub_answers)
+    assert resp.solution_status == SolutionStatus.AMBIGUOUS
+    assert resp.uncertainty_inherited is True
+    assert resp.reasoning.insufficiency_reason is not None
+    assert expected_fragment in " ".join(resp.reasoning.ambiguities)
+
+
+# 9. Dependent SOLVED answer with missing prerequisite
+@pytest.mark.asyncio
+async def test_c4_2_1_dependent_solved_with_missing_prerequisite() -> None:
+    resp = await _solve_mp(
+        _multipart_q(dependent=True),
+        [_sa("q_b", "(b)", depends_on=["q_a"], status="solved")],
+    )
+    assert resp.solution_status == SolutionStatus.AMBIGUOUS
+    assert resp.reasoning.sub_answers[0].status == SolutionStatus.AMBIGUOUS
+    assert "q_a" in " ".join(resp.reasoning.ambiguities)
+
+
+# 10. Dependent SOLVED answer with ambiguous prerequisite
+@pytest.mark.asyncio
+async def test_c4_2_1_dependent_solved_with_ambiguous_prerequisite() -> None:
+    resp = await _solve_mp(
+        _multipart_q(dependent=True),
+        [
+            _sa("q_a", "(a)", ans=None, status="ambiguous"),
+            _sa("q_b", "(b)", depends_on=["q_a"], status="solved"),
+        ],
+    )
+    assert resp.solution_status == SolutionStatus.AMBIGUOUS
+    assert resp.reasoning.sub_answers[0].status == SolutionStatus.AMBIGUOUS
+    assert resp.reasoning.sub_answers[1].status == SolutionStatus.AMBIGUOUS
+
+
+# 11. Valid independent subanswers where another independent subanswer is unresolved
+@pytest.mark.asyncio
+async def test_c4_2_1_independent_valid_not_downgraded_by_sibling() -> None:
+    resp = await _solve_mp(
+        _multipart_q(dependent=False),
+        [
+            _sa("q_a", "(a)", ans="2", status="solved"),
+            _sa("q_b", "(b)", ans=None, status="incomplete"),
+        ],
+        overall="incomplete",
+    )
+    assert resp.reasoning.sub_answers[0].status == SolutionStatus.SOLVED
+    assert resp.reasoning.sub_answers[1].status == SolutionStatus.INCOMPLETE
+    assert resp.solution_status == SolutionStatus.INCOMPLETE
+
+
+# 12. Valid complete multipart result
+@pytest.mark.asyncio
+async def test_c4_2_1_valid_complete_multipart_remains_solved() -> None:
+    resp = await _solve_mp(
+        _multipart_q(dependent=True),
+        [
+            _sa("q_a", "(a)", ans="2", status="solved"),
+            _sa("q_b", "(b)", ans="8", status="solved", depends_on=["q_a"]),
+        ],
+    )
+    assert resp.solution_status == SolutionStatus.SOLVED
+    assert resp.uncertainty_inherited is False
+
+
+# 13. Legacy non-multipart response with empty subanswers
+@pytest.mark.asyncio
+async def test_c4_2_1_legacy_non_multipart_empty_subanswers_ok() -> None:
+    q = ExtractedQuestion(question_id="q_leg", question_text="Solve 2x = 6.")
+    resp = await _solve_mp(q, [])
+    assert resp.solution_status == SolutionStatus.SOLVED
+    assert resp.uncertainty_inherited is False
+
+
+# 14. Multipart question with all subquestions explicitly unresolved
+@pytest.mark.asyncio
+async def test_c4_2_1_all_subquestions_explicitly_unresolved() -> None:
+    resp = await _solve_mp(
+        _multipart_q(dependent=True),
+        [
+            _sa("q_a", "(a)", ans=None, status="incomplete"),
+            _sa("q_b", "(b)", ans=None, status="incomplete", depends_on=["q_a"]),
+        ],
+        overall="incomplete",
+    )
+    assert resp.solution_status == SolutionStatus.INCOMPLETE
+    assert resp.uncertainty_inherited is False
+    assert all(s.status == SolutionStatus.INCOMPLETE for s in resp.reasoning.sub_answers)
