@@ -19,8 +19,8 @@ Use **Server-Sent Events (SSE)** for progressive streaming endpoints with:
 
 - **Implemented (Phase 2 — extraction-only SSE `POST /api/v1/extraction/stream`):**
   `ExtractionStreamEvent` (`app/schemas/streaming.py`) contains `event`, `request_id`, `timestamp`, and `data`. It emits deterministic lifecycle ordering (`started` → `processing` → `extraction_started` → `extraction_completed` → `validation_completed` → terminal `completed` | `needs_review` | `error` | `cancelled`). It does **not** currently emit a `sequence` field.
-- **Planned (Phase 4 — end-to-end orchestration SSE `POST /v1/solve/stream`):**
-  Will extend the streaming protocol across extraction, reasoning, verification, and governance, including strictly increasing `sequence` numbering.
+- **Implemented (Phase 4 — end-to-end orchestration SSE `POST /api/v1/solve/stream`):**
+  `SolveStreamEvent` (`app/schemas/streaming.py`) adds strictly increasing `sequence: int` alongside `event`, `request_id`, `timestamp`, and `data` across extraction, reasoning, and verification. Stops early on invalid/uncertain extraction and stops work cleanly on client disconnect.
 
 ## Consequences
 

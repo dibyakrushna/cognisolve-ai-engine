@@ -40,6 +40,16 @@ Independent deterministic SymPy mathematical verification endpoint (no OpenAI or
 - **Request:** `VerificationRequest` (`check_type`: `"equivalence"` | `"substitution"` | `"numeric"`, `expression` or `equation` + `variable`, `proposed_answer`, `tolerance`).
 - **Response `200 OK`:** `VerificationResult` (`status`: `"VERIFIED"` | `"INCORRECT"` | `"UNVERIFIABLE"`, `method`, `reason`, `expression`, `proposed_answer`, `details`).
 
+### `POST /api/v1/solve` (Phase 4)
+Multipart image upload (`file`: PNG, JPEG, or WebP) coordinating extraction → reasoning → deterministic SymPy verification.
+
+- **Early Stop Default:** When extraction is invalid, `question_text` is empty, or extraction status is `needs_review`, stops before OpenAI (zero OpenAI tokens spent) and returns `200 OK` with `stopped_early: true`, `status: "needs_review"`, `reasoning: null`, `verification: null`, and `review_reasons`.
+- **Response `200 OK`:** `SolveResponse` (`request_id`, `status`, `stopped_early`, `extraction`, `reasoning?`, `verification?`, `review_reasons`, `usage: SolveUsageSummary`).
+- **Errors (`ErrorResponse`):** `400`/`413`/`415`, `502`, `503` (missing Gemini or OpenAI key), `504`.
+
+### `POST /api/v1/solve/stream` (Phase 4)
+Same multipart upload contract returning `text/event-stream` emitting monotonically sequenced `SolveStreamEvent` frames (`sequence`, `event`, `request_id`, `timestamp`, `data`) per [streaming-protocol.md](streaming-protocol.md).
+
 ### Canonical Error Response (`ErrorResponse`)
 
 ```json
@@ -51,7 +61,3 @@ Independent deterministic SymPy mathematical verification endpoint (no OpenAI or
   "metadata": {}
 }
 ```
-
-## Planned Endpoints (Phase 4+ — Not Yet Implemented)
-
-- `POST /v1/solve` and `POST /v1/solve/stream` — Full extraction → reasoning → verification → governance orchestration pipeline.

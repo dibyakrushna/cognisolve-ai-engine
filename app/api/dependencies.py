@@ -11,6 +11,7 @@ from app.extraction.service import ExtractionService
 from app.governance.config import PolicyConfig, QualityGateConfig
 from app.governance.interfaces import ConfiguredQualityGate, QualityGate
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
+from app.orchestration.service import SolveOrchestrationService
 from app.providers.gemini import GeminiProvider
 from app.providers.openai import OpenAIProvider
 from app.reasoning.service import ReasoningService
@@ -104,4 +105,15 @@ def provide_reasoning_service(
         provider=openai_provider,
         model_name=settings.openai_model,
         prompt_version=settings.reasoning_prompt_version,
+    )
+
+
+def provide_solve_service(
+    extraction_service: Annotated[ExtractionService, Depends(provide_extraction_service)],
+    reasoning_service: Annotated[ReasoningService, Depends(provide_reasoning_service)],
+) -> SolveOrchestrationService:
+    """Provide stateless SolveOrchestrationService reusing existing Phase 2/3 services."""
+    return SolveOrchestrationService(
+        extraction_service=extraction_service,
+        reasoning_service=reasoning_service,
     )

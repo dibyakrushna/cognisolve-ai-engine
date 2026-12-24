@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Phase 4 — Orchestration & SSE Streaming:**
+  - Added `SolveEventName`, `TERMINAL_SOLVE_EVENTS`, and `SolveStreamEvent` with monotonic `sequence` numbering in `app/schemas/streaming.py` (preserving Phase 2 `ExtractionStreamEvent` unchanged).
+  - Implemented stateless `SolveOrchestrationService`, `SolveResponse`, and `SolveUsageSummary` under `app/orchestration/` reusing `ExtractionService`, `ReasoningService`, and `verify_math_claim`.
+  - Early-stop default before OpenAI when extraction is invalid, empty, or `needs_review` (`reasoning=None`, `verification=None`, `stopped_early=True`).
+  - Added `POST /api/v1/solve` and `POST /api/v1/solve/stream` (`app/api/routes/solve.py`) wired via DI (`provide_solve_service`).
+  - Added comprehensive orchestration and API tests (`137 passed, 2 deselected`).
+  - Updated `docs/development-roadmap.md`, `docs/architecture.md`, `docs/api-contracts.md`, `docs/streaming-protocol.md`, `docs/adr/0003-sse-typed-streaming-protocol.md`, and `README.md`.
 - **Phase 3 — Reasoning & Deterministic Verification:**
   - `OpenAIReasoningProvider` using official `openai.AsyncOpenAI` SDK with timeouts, bounded transient retries, nullable usage metadata, and lifespan management on `app.state.openai_provider` (`app/providers/openai.py`).
   - Separate reasoning Pydantic v2 contracts and versioned prompt `1.0.0` (`app/reasoning/schemas.py`, `app/reasoning/prompts.py`, `app/reasoning/service.py`) executing a single structured OpenAI call per request and explicitly returning `deterministic_verified: false` / `verification_status: "not_verified"`.

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 
-from app.api.routes import extraction_router, health_router, reasoning_router
+from app.api.routes import extraction_router, health_router, reasoning_router, solve_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
@@ -76,9 +76,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=resolved_settings.app_version,
         description=(
             "Cognisolve AI Question Solver Engine microservice "
-            "(Phase 1 foundation, Phase 2 Gemini multimodal extraction with "
-            "extraction-only SSE streaming, and Phase 3 OpenAI reasoning & "
-            "deterministic SymPy verification complete)."
+            "(Phase 1 foundation, Phase 2 Gemini extraction, Phase 3 OpenAI reasoning & "
+            "SymPy verification, and Phase 4 orchestration with sequenced SSE streaming complete)."
         ),
         lifespan=lifespan,
     )
@@ -111,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(extraction_router)
     app.include_router(reasoning_router)
+    app.include_router(solve_router)
 
     return app
 

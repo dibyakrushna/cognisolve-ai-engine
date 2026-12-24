@@ -28,12 +28,12 @@ This roadmap clearly distinguishes completed work from planned phases. Do not be
 - [x] SymPy-based deterministic verification (`app/verification/sympy_verifier.py`) with strict Python AST allowlist and resource bounds (equivalence, equation substitution, numeric comparison)
 - [x] Explicit handling of `VERIFIED`, `INCORRECT`, and `UNVERIFIABLE` outcomes, plus independent `POST /api/v1/reasoning` and `POST /api/v1/verify` endpoints
 
-## Phase 4 — Orchestration & SSE Streaming (Planned)
+## Phase 4 — Orchestration & SSE Streaming (Completed)
 
-- [ ] End-to-end async pipeline orchestration (`app/orchestration`)
-- [ ] Typed end-to-end SSE event streaming with deterministic ordering, `sequence` numbering, and terminal events (extraction-only SSE was delivered early in Phase 2)
-- [ ] Cancellation, timeout, and error event handling across the full pipeline
-- [ ] Full-pipeline streaming serialization and ordering tests
+- [x] End-to-end async pipeline orchestration (`app/orchestration/service.py`) reusing `ExtractionService`, `ReasoningService`, and `verify_math_claim` with early stop on invalid/uncertain extraction
+- [x] Typed end-to-end SSE event streaming (`SolveStreamEvent` on `POST /api/v1/solve/stream`) with monotonically increasing `sequence` numbering and terminal events (Phase 2 `ExtractionStreamEvent` preserved unchanged)
+- [x] Cancellation, timeout, client-disconnect, and error event handling across the full pipeline
+- [x] Full-pipeline streaming serialization, ordering, and REST parity tests (`POST /api/v1/solve` and `POST /api/v1/solve/stream`)
 
 ## Phase 5 — Evaluation, Governance & Observability Rollout (Planned)
 
