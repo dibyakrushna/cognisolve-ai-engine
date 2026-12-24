@@ -1,0 +1,80 @@
+"""FastAPI application entrypoint with lifespan, logging, and correlation ID middleware."""
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+from fastapi import FastAPI, Request, Response
+
+from app.api.routes import health_router
+from app.core.config import Settings, get_settings
+from app.core.exceptions import register_exception_handlers
+from app.core.logging import configure_logging, get_logger
+from app.observability.context import TraceContext, trace_scope
+
+logger = get_logger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Manage application startup and shutdown lifecycle cleanly."""
+    settings: Settings = app.state.settings
+    logger.info(
+        "Starting service",
+        extra={
+            "service": settings.app_name,
+            "version": settings.app_version,
+            "environment": settings.environment,
+        },
+    )
+    yield
+    logger.info("Shutting down service", extra={"service": settings.app_name})
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Application factory creating a configured stateless FastAPI instance."""
+    resolved_settings = settings or get_settings()
+    configure_logging(
+        log_level=resolved_settings.log_level,
+        log_format=resolved_settings.log_format,
+    )
+
+    app = FastAPI(
+        title=resolved_settings.app_name,
+        version=resolved_settings.app_version,
+        description=(
+            "Foundation for the CogniSolve AI Question Solver Engine microservice "
+            "(Phase 1: core architecture, providers, evaluation, governance, observability)."
+        ),
+        lifespan=lifespan,
+    )
+    app.state.settings = resolved_settings
+
+    header_name = resolved_settings.correlation_id_header
+
+    @app.middleware("http")
+    async def correlation_id_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        incoming_id = request.headers.get(header_name)
+        correlation_id = incoming_id.strip() if incoming_id and incoming_id.strip() else uuid4().hex
+        trace_ctx = TraceContext(
+            correlation_id=correlation_id,
+            operation_name=f"{request.method} {request.url.path}",
+        )
+        request.state.correlation_id = correlation_id
+        request.state.trace_context = trace_ctx
+
+        with trace_scope(trace_ctx):
+            response = await call_next(request)
+            response.headers[header_name] = correlation_id
+            return response
+
+    register_exception_handlers(app)
+    app.include_router(health_router)
+
+    return app
+
+
+app = create_app()
