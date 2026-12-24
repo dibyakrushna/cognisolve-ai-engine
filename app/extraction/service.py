@@ -30,7 +30,11 @@ from app.extraction.schemas import (
     MultiQuestionExtractionPayload,
     MultiQuestionExtractionResult,
 )
-from app.extraction.validator import parse_extracted_question, validate_extraction
+from app.extraction.validator import (
+    parse_extracted_question,
+    validate_extraction,
+    validate_shared_contexts,
+)
 from app.observability.context import TraceContext, get_correlation_id, trace_scope
 from app.observability.metrics import measure_latency
 from app.providers.base import VisionExtractionProvider
@@ -133,10 +137,13 @@ class ExtractionService:
             )
 
         payload = self._parse_multi_payload(provider_resp.content)
+        shared_ctx_ids, shared_ctx_issues = validate_shared_contexts(payload.shared_contexts)
+        any_needs_review = any(
+            issue.severity in ("error", "warning") for issue in shared_ctx_issues
+        )
         questions: list[ExtractedQuestion] = []
         validations: dict[str, ExtractionValidationResult] = {}
         seen_ids: set[str] = set()
-        any_needs_review = False
 
         for idx, q in enumerate(payload.questions, start=1):
             base_id = (q.question_id or "").strip() or (
@@ -149,7 +156,10 @@ class ExtractionService:
                 suffix += 1
             seen_ids.add(qid)
             normalized_q = q.model_copy(update={"question_id": qid})
-            val = validate_extraction(normalized_q)
+            val = validate_extraction(
+                normalized_q,
+                available_shared_context_ids=shared_ctx_ids,
+            )
             if val.needs_review or not val.is_valid:
                 any_needs_review = True
             questions.append(normalized_q)
@@ -194,6 +204,7 @@ class ExtractionService:
             request_id=req_id,
             status=status_val,
             questions=questions,
+            shared_contexts=payload.shared_contexts,
             validations=validations,
             uncertainty=uncertainty,
             usage=usage,

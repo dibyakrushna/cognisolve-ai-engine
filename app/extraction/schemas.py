@@ -5,6 +5,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.extraction.rich_schemas import (
+    SharedContext,
+    StructuredEvidence,
+    SubQuestionNode,
+)
 from app.schemas.classification import QuestionClassification
 
 
@@ -93,6 +98,30 @@ class ExtractedQuestion(BaseModel):
             "Optional non-authoritative Stage C2 domain/task-intent classification proposal."
         ),
     )
+    shared_context_ids: list[str] = Field(
+        default_factory=list,
+        description="IDs of shared contexts referenced by this question (avoid duplicating text).",
+    )
+    evidence_items: list[StructuredEvidence] = Field(
+        default_factory=list,
+        description="Typed visual or structured evidence items attached to this question.",
+    )
+    sub_questions: list[SubQuestionNode] = Field(
+        default_factory=list,
+        description="Structured multipart subquestions preserving order and dependencies.",
+    )
+    code_language: str | None = Field(
+        default=None,
+        description="Programming language identifier when code snippets are present.",
+    )
+    code_snippets: list[str] = Field(
+        default_factory=list,
+        description="Verbatim code snippets preserving indentation and punctuation.",
+    )
+    chemical_expressions: list[str] = Field(
+        default_factory=list,
+        description="Chemical formulas, charges, states, and reaction equations preserved verbatim.",
+    )
 
 
 class ExtractionValidationIssue(BaseModel):
@@ -170,11 +199,15 @@ class ExtractionResponse(BaseModel):
 
 
 class MultiQuestionExtractionPayload(BaseModel):
-    """Structured multi-question payload returned by Gemini v2 extraction prompt."""
+    """Structured multi-question payload returned by Gemini v2/v3 extraction prompt."""
 
     questions: list[ExtractedQuestion] = Field(
         default_factory=list,
         description="Independent extracted questions in original visual reading order.",
+    )
+    shared_contexts: list[SharedContext] = Field(
+        default_factory=list,
+        description="Shared passages, instructions, tables, diagrams, or datasets referenced by ID.",
     )
     missing_or_unreadable_regions: list[str] = Field(default_factory=list)
     has_uncertainty: bool = False
@@ -187,6 +220,7 @@ class MultiQuestionExtractionResult(BaseModel):
     request_id: str
     status: Literal["completed", "needs_review"]
     questions: list[ExtractedQuestion] = Field(default_factory=list)
+    shared_contexts: list[SharedContext] = Field(default_factory=list)
     validations: dict[str, ExtractionValidationResult] = Field(default_factory=dict)
     uncertainty: ExtractionUncertaintyInfo
     usage: ExtractionUsageMetadata
