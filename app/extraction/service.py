@@ -2,9 +2,12 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+import json
 from uuid import uuid4
 
-from app.core.exceptions import AppError, ProviderNotConfiguredError
+from pydantic import ValidationError
+
+from app.core.exceptions import AppError, ProviderNotConfiguredError, ProviderResponseError
 from app.core.logging import get_logger
 from app.extraction.image_processor import (
     ImageProcessingConfig,
@@ -12,13 +15,20 @@ from app.extraction.image_processor import (
 )
 from app.extraction.prompts import (
     EXTRACTION_PROMPT_VERSION,
+    MULTI_EXTRACTION_PROMPT_VERSION,
     build_extraction_prompt,
+    build_multi_extraction_prompt,
     get_extraction_response_schema,
+    get_multi_extraction_response_schema,
 )
 from app.extraction.schemas import (
+    ExtractedQuestion,
     ExtractionResponse,
     ExtractionUncertaintyInfo,
     ExtractionUsageMetadata,
+    ExtractionValidationResult,
+    MultiQuestionExtractionPayload,
+    MultiQuestionExtractionResult,
 )
 from app.extraction.validator import parse_extracted_question, validate_extraction
 from app.observability.context import TraceContext, get_correlation_id, trace_scope
@@ -59,6 +69,141 @@ class ExtractionService:
         if first is None and second is None:
             return None
         return (first or 0) + (second or 0)
+
+    @staticmethod
+    def _parse_multi_payload(raw_content: str) -> MultiQuestionExtractionPayload:
+        """Parse multi-question JSON payload (accepting legacy single-question JSON too)."""
+        try:
+            data = json.loads(raw_content)
+        except json.JSONDecodeError as exc:
+            raise ProviderResponseError(
+                "gemini", "Gemini extraction output is not valid JSON."
+            ) from exc
+        if not isinstance(data, dict):
+            raise ProviderResponseError(
+                "gemini", "Gemini extraction output must be a JSON object."
+            )
+        try:
+            if "questions" in data:
+                return MultiQuestionExtractionPayload.model_validate(data)
+            # Backward compatibility: wrap legacy single-question JSON payload.
+            single = ExtractedQuestion.model_validate(data)
+            return MultiQuestionExtractionPayload(
+                questions=[single],
+                missing_or_unreadable_regions=single.missing_or_unreadable_regions,
+                has_uncertainty=single.has_uncertainty,
+                uncertainty_summary=single.uncertainty_summary,
+            )
+        except ValidationError as exc:
+            raise ProviderResponseError(
+                "gemini", "Gemini multi-question extraction output failed schema validation."
+            ) from exc
+
+    async def extract_questions(
+        self,
+        *,
+        image_bytes: bytes,
+        extraction_instruction: str | None = None,
+        request_id: str | None = None,
+    ) -> MultiQuestionExtractionResult:
+        """Extract one or more independent questions preserving per-question MCQ options."""
+        req_id = request_id or get_correlation_id() or uuid4().hex
+        processed = await asyncio.to_thread(
+            validate_and_preprocess_image,
+            image_bytes,
+            self._image_config,
+        )
+        provider = self._ensure_provider()
+        prompt_version, prompt = build_multi_extraction_prompt(
+            extraction_instruction=extraction_instruction,
+            prompt_version=MULTI_EXTRACTION_PROMPT_VERSION,
+        )
+        response_schema = get_multi_extraction_response_schema()
+
+        async with measure_latency("gemini_multi_extraction", correlation_id=req_id) as bucket:
+            provider_resp = await provider.extract_question(
+                image_bytes=processed.data,
+                mime_type=processed.metadata.mime_type,
+                prompt=prompt,
+                metadata={
+                    "model": self._model_name,
+                    "prompt_version": prompt_version,
+                    "response_schema": response_schema,
+                },
+            )
+
+        payload = self._parse_multi_payload(provider_resp.content)
+        questions: list[ExtractedQuestion] = []
+        validations: dict[str, ExtractionValidationResult] = {}
+        seen_ids: set[str] = set()
+        any_needs_review = False
+
+        for idx, q in enumerate(payload.questions, start=1):
+            base_id = (q.question_id or "").strip() or (
+                f"q{q.question_number.strip()}" if q.question_number else f"q{idx}"
+            )
+            qid = base_id
+            suffix = 2
+            while qid in seen_ids:
+                qid = f"{base_id}_{suffix}"
+                suffix += 1
+            seen_ids.add(qid)
+            normalized_q = q.model_copy(update={"question_id": qid})
+            val = validate_extraction(normalized_q)
+            if val.needs_review or not val.is_valid:
+                any_needs_review = True
+            questions.append(normalized_q)
+            validations[qid] = val
+
+        if not questions:
+            any_needs_review = True
+
+        page_uncertain = (
+            payload.has_uncertainty
+            or bool(payload.missing_or_unreadable_regions)
+            or any(
+                q.has_uncertainty or bool(q.uncertain_regions) or bool(q.missing_or_unreadable_regions)
+                for q in questions
+            )
+        )
+        latency_ms = provider_resp.latency_ms
+        if latency_ms is None and bucket:
+            latency_ms = round(bucket[0].duration_ms, 2)
+
+        usage = ExtractionUsageMetadata(
+            provider=provider_resp.provider_name,
+            model=provider_resp.model,
+            prompt_version=prompt_version,
+            input_tokens=provider_resp.input_tokens,
+            output_tokens=provider_resp.output_tokens,
+            total_tokens=provider_resp.total_tokens,
+            latency_ms=latency_ms,
+            retry_count=provider_resp.retry_count,
+        )
+        uncertainty = ExtractionUncertaintyInfo(
+            has_uncertainty=page_uncertain,
+            summary=payload.uncertainty_summary,
+            missing_or_unreadable_regions=payload.missing_or_unreadable_regions,
+            uncertain_regions=[],
+        )
+        status_val = "needs_review" if (any_needs_review or page_uncertain) else "completed"
+
+        return MultiQuestionExtractionResult(
+            request_id=req_id,
+            status=status_val,
+            questions=questions,
+            validations=validations,
+            uncertainty=uncertainty,
+            usage=usage,
+            image=processed.metadata,
+            extraction_instruction=extraction_instruction.strip()
+            if extraction_instruction and extraction_instruction.strip()
+            else None,
+            extraction_metadata={
+                "question_count": len(questions),
+                "prompt_version": prompt_version,
+            },
+        )
 
     async def extract(
         self,

@@ -51,6 +51,14 @@ class UncertainRegion(BaseModel):
 class ExtractedQuestion(BaseModel):
     """Structured extraction contract returned by Gemini (never solves the question)."""
 
+    question_id: str | None = Field(
+        default=None,
+        description="Stable per-question identifier assigned during multi-question extraction.",
+    )
+    question_number: str | None = Field(
+        default=None,
+        description="Original printed question number (e.g., '10', '12a') if present.",
+    )
     question_text: str = Field(
         default="", description="Complete transcribed question text preserving exact notation."
     )
@@ -59,7 +67,7 @@ class ExtractedQuestion(BaseModel):
         default=None, description="Subject if clearly identifiable; null otherwise."
     )
     mcq_options: list[MCQOption] = Field(
-        default_factory=list, description="Extracted MCQ options; never invented."
+        default_factory=list, description="Extracted MCQ options belonging ONLY to this question."
     )
     mathematical_expressions: list[str] = Field(
         default_factory=list,
@@ -71,6 +79,12 @@ class ExtractedQuestion(BaseModel):
     uncertain_regions: list[UncertainRegion] = Field(default_factory=list)
     has_uncertainty: bool = False
     uncertainty_summary: str | None = None
+    extraction_confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Optional non-authoritative model-reported confidence hint.",
+    )
 
 
 class ExtractionValidationIssue(BaseModel):
@@ -138,3 +152,29 @@ class ExtractionResponse(BaseModel):
     usage: ExtractionUsageMetadata
     image: ImageMetadata
     reextraction_attempted: bool = False
+
+
+class MultiQuestionExtractionPayload(BaseModel):
+    """Structured multi-question payload returned by Gemini v2 extraction prompt."""
+
+    questions: list[ExtractedQuestion] = Field(
+        default_factory=list,
+        description="Independent extracted questions in original visual reading order.",
+    )
+    missing_or_unreadable_regions: list[str] = Field(default_factory=list)
+    has_uncertainty: bool = False
+    uncertainty_summary: str | None = None
+
+
+class MultiQuestionExtractionResult(BaseModel):
+    """Validated multi-question extraction output with per-question validation."""
+
+    request_id: str
+    status: Literal["completed", "needs_review"]
+    questions: list[ExtractedQuestion] = Field(default_factory=list)
+    validations: dict[str, ExtractionValidationResult] = Field(default_factory=dict)
+    uncertainty: ExtractionUncertaintyInfo
+    usage: ExtractionUsageMetadata
+    image: ImageMetadata
+    extraction_instruction: str | None = None
+    extraction_metadata: dict[str, object] = Field(default_factory=dict)

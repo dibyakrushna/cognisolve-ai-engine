@@ -14,6 +14,7 @@ from app.governance.engine import RuntimePolicyEngine
 from app.governance.interfaces import ConfiguredQualityGate, PolicyEngine, QualityGate
 from app.observability.cost import ConfiguredCostTracker
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
+from app.orchestration.multi_service import MultiQuestionSolveService
 from app.orchestration.service import SolveOrchestrationService
 from app.providers.gemini import GeminiProvider
 from app.providers.openai import OpenAIProvider
@@ -146,4 +147,25 @@ def provide_solve_service(
         audit_exporter=audit_exporter,
         langfuse_hook=langfuse_hook,
         cost_tracker=cost_tracker,
+    )
+
+
+def provide_multi_solve_service(
+    settings: SettingsDep,
+    extraction_service: Annotated[ExtractionService, Depends(provide_extraction_service)],
+    reasoning_service: Annotated[ReasoningService, Depends(provide_reasoning_service)],
+    policy_engine: Annotated[PolicyEngine, Depends(provide_policy_engine)],
+    audit_exporter: Annotated[AuditExporter, Depends(provide_audit_exporter)],
+    langfuse_hook: Annotated[LangfuseTracingHook, Depends(provide_langfuse_hook)],
+    cost_tracker: Annotated[ConfiguredCostTracker, Depends(provide_cost_tracker)],
+) -> MultiQuestionSolveService:
+    """Provide stateless MultiQuestionSolveService with dual instruction channels."""
+    return MultiQuestionSolveService(
+        extraction_service=extraction_service,
+        reasoning_service=reasoning_service,
+        policy_engine=policy_engine,
+        audit_exporter=audit_exporter,
+        langfuse_hook=langfuse_hook,
+        cost_tracker=cost_tracker,
+        max_concurrency=settings.solve_max_concurrency,
     )

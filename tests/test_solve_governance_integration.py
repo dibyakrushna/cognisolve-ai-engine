@@ -87,8 +87,10 @@ async def test_default_governance_enabled_pass_on_non_applicable_verification() 
     body = resp.json()
     assert body["status"] == "completed"
     assert body["governance"]["decision"] == GovernanceDecision.PASS.value
+    assert body["governance_summary"]["overall_decision"] == GovernanceDecision.PASS.value
     assert body["telemetry"]["governance_decision"] == "PASS"
-    assert len(body["telemetry"]["stages"]) == 4
+    assert len(body["telemetry"]["stages"]) == 2
+    assert {s["stage"] for s in body["telemetry"]["stages"]} == {"extraction", "question:q1"}
 
 
 async def test_default_governance_blocks_incorrect_sympy_and_preserves_sse_events() -> None:

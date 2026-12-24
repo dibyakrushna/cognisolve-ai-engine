@@ -212,8 +212,8 @@ async def test_api_di_reuses_tracker_and_populates_per_stage_cost_telemetry() ->
     stages = {s["stage"]: s for s in resp.json()["telemetry"]["stages"]}
     assert stages["extraction"]["estimated_cost"]["input_cost"] == 0.00125
     assert stages["extraction"]["estimated_cost"]["output_cost"] == 0.005
-    assert stages["reasoning"]["estimated_cost"]["input_cost"] == 0.004
-    assert stages["reasoning"]["estimated_cost"]["output_cost"] == 0.008
+    assert stages["question:q1"]["estimated_cost"]["input_cost"] == 0.004
+    assert stages["question:q1"]["estimated_cost"]["output_cost"] == 0.008
 
 
 async def test_cost_estimation_failure_never_breaks_solving() -> None:

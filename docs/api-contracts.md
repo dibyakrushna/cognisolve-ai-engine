@@ -40,12 +40,46 @@ Independent deterministic SymPy mathematical verification endpoint (no OpenAI or
 - **Request:** `VerificationRequest` (`check_type`: `"equivalence"` | `"substitution"` | `"numeric"`, `expression` or `equation` + `variable`, `proposed_answer`, `tolerance`).
 - **Response `200 OK`:** `VerificationResult` (`status`: `"VERIFIED"` | `"INCORRECT"` | `"UNVERIFIABLE"`, `method`, `reason`, `expression`, `proposed_answer`, `details`).
 
-### `POST /api/v1/solve` (Phase 4)
-Multipart image upload (`file`: PNG, JPEG, or WebP) coordinating extraction → reasoning → deterministic SymPy verification.
+### `POST /api/v1/solve` (Multi-Question & Dual Instruction Channels)
+Multipart image upload (`file`: PNG, JPEG, or WebP) with optional form fields:
 
-- **Early Stop Default:** When extraction is invalid, `question_text` is empty, or extraction status is `needs_review`, stops before OpenAI (zero OpenAI tokens spent) and returns `200 OK` with `stopped_early: true`, `status: "needs_review"`, `reasoning: null`, `verification: null`, and `review_reasons`.
-- **Response `200 OK`:** `SolveResponse` (`request_id`, `status`, `stopped_early`, `extraction`, `reasoning?`, `verification?`, `review_reasons`, `usage: SolveUsageSummary`).
-- **Errors (`ErrorResponse`):** `400`/`413`/`415`, `502`, `503` (missing Gemini or OpenAI key), `504`.
+| Field | Default | Responsibility |
+| --- | --- | --- |
+| `file` | required | Screenshot image (PNG, JPEG, or WebP) |
+| `extraction_instruction` | `null` | Sent **only** to Gemini extraction (never leaked to OpenAI) |
+| `solving_instruction` | `null` | Sent **only** to OpenAI reasoning & explanation (never sent to Gemini) |
+| `question_numbers` | `null` | Optional filter (`"10,12,13"` or `"10-12"`); omits → solve all extracted questions |
+| `explanation_level` | `"standard"` | `concise`, `standard`, `detailed`, or `beginner` |
+
+- **Behavior:** Extracts independent questions (with per-question `mcq_options`), reasons/verifies/governs **each** selected question independently, supports partial success (`partial_success`), and keeps backward-compatible top-level `reasoning`/`verification`/`governance` fields populated when `len(questions) == 1`.
+- **Response `200 OK`:** `MultiSolveResponse` (`request_id`, `status`: `completed` | `needs_review` | `partial_success` | `failed`, `extraction`, `questions[]`, `not_found_question_numbers[]`, `governance_summary`, `telemetry`, `usage`, `total_estimated_cost`, `review_reasons`).
+- **Errors (`ErrorResponse`):** `400` (invalid image, malformed `question_numbers`, or invalid `explanation_level`), `413`/`415`, `502`, `503` (missing Gemini or OpenAI key), `504`.
+
+#### Example Requests (PowerShell)
+
+```powershell
+# A. Solve all detected questions (default behavior)
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/solve" -F "file=@page.jpg"
+
+# B. Guide Gemini extraction only
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/solve" -F "file=@page.jpg" `
+  -F "extraction_instruction=Ignore handwritten annotations and extract questions 10 to 13 only"
+
+# C. Solve selected question numbers
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/solve" -F "file=@page.jpg" `
+  -F "question_numbers=10,12,13"
+
+# D. Beginner-friendly explanations
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/solve" -F "file=@page.jpg" `
+  -F "explanation_level=beginner"
+
+# E. Both instruction channels simultaneously
+curl.exe -X POST "http://127.0.0.1:8000/api/v1/solve" -F "file=@page.jpg" `
+  -F "extraction_instruction=Extract mathematics MCQs only" `
+  -F "solving_instruction=Explain why wrong MCQ options are incorrect" `
+  -F "question_numbers=10,12" `
+  -F "explanation_level=detailed"
+```
 
 ### `POST /api/v1/solve/stream` (Phase 4)
 Same multipart upload contract returning `text/event-stream` emitting monotonically sequenced `SolveStreamEvent` frames (`sequence`, `event`, `request_id`, `timestamp`, `data`) per [streaming-protocol.md](streaming-protocol.md).

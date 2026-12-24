@@ -12,6 +12,7 @@ from app.observability.metrics import measure_latency
 from app.providers.base import ProviderRequest, ReasoningProvider
 from app.reasoning.prompts import (
     REASONING_PROMPT_VERSION,
+    ExplanationLevel,
     build_reasoning_prompts,
     get_reasoning_response_schema,
 )
@@ -65,12 +66,17 @@ class ReasoningService:
         *,
         extraction: ExtractedQuestion,
         request_id: str | None = None,
+        solving_instruction: str | None = None,
+        explanation_level: ExplanationLevel = "standard",
     ) -> ReasoningResponse:
         """Generate structured reasoning output without claiming deterministic verification."""
         req_id = request_id or get_correlation_id() or uuid4().hex
         provider = self._ensure_provider()
         prompt_version, system_prompt, user_prompt = build_reasoning_prompts(
-            extraction, prompt_version=self._prompt_version
+            extraction,
+            prompt_version=self._prompt_version,
+            solving_instruction=solving_instruction,
+            explanation_level=explanation_level,
         )
         schema = get_reasoning_response_schema()
 

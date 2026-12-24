@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     extraction_enable_conditional_reextraction: bool = False
     extraction_prompt_version: str = "1.0.0"
 
+    # Multi-question orchestration defaults
+    solve_max_concurrency: int = Field(default=3, ge=1, le=10)
+
     # Evaluation defaults
     evaluation_enabled: bool = False
     evaluation_mode: Literal["offline", "runtime"] = "offline"

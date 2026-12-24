@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Multi-Question Extraction & Instruction-Aware Solving:**
+  - Added optional `question_id`, `question_number`, `extraction_confidence` to `ExtractedQuestion` and introduced `MultiQuestionExtractionPayload` / `MultiQuestionExtractionResult` (`app/extraction/schemas.py`).
+  - Added multi-question extraction prompt `2.0.0` (`app/extraction/prompts.py`) keeping MCQ options strictly scoped per question and accepting isolated `extraction_instruction`.
+  - Extended `ReasoningService` and `build_reasoning_prompts()` with isolated `solving_instruction` and `explanation_level` (`concise` | `standard` | `detailed` | `beginner`).
+  - Implemented `MultiQuestionSolveService` and `MultiSolveResponse` (`app/orchestration/multi_service.py`, `app/orchestration/multi_schemas.py`) with bounded concurrency (`SOLVE_MAX_CONCURRENCY`), independent per-question reasoning/SymPy verification/governance, partial-success handling, request-level `GovernanceSummary`, aggregate usage/cost accounting, and single-question backward-compatible mirrors.
+  - Extended `POST /api/v1/solve` with optional multipart fields (`extraction_instruction`, `solving_instruction`, `question_numbers`, `explanation_level`) while preserving `POST /api/v1/solve/stream` unchanged.
+  - Added `tests/test_multi_question_solve.py` covering multi-question solving, strict instruction isolation, partial success, independent governance, missing question numbers, and input validation.
 - **Phase 5 — Evaluation, Governance & Observability Rollout:**
   - Implemented `RuntimePolicyEngine`, domain guardrails (`app/governance/guardrails.py`), and `StructuredLogAuditExporter` (`app/governance/audit.py`), enabled by default inside `SolveOrchestrationService` (`INCORRECT` → `BLOCK`, applicable `UNVERIFIABLE` → `REVIEW`, non-applicable → no automatic `REVIEW`).
   - Added stateless `PipelineTelemetry`, `StageTelemetry`, pricing-config-driven `ConfiguredCostTracker`, and optional lazy-import `LangfuseAdapter` (`app/observability/`).
