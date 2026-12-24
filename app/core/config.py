@@ -47,8 +47,9 @@ class Settings(BaseSettings):
     openai_retry_base_delay_seconds: float = Field(default=0.5, gt=0)
     openai_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
 
-    # Reasoning defaults (Phase 3)
+    # Reasoning defaults (Phase 3 / Stage C4.1)
     reasoning_prompt_version: str = "1.0.0"
+    reasoning_max_context_bytes: int = Field(default=65_536, gt=0)
 
     # Extraction / image processing defaults (Phase 2)
     extraction_max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0)

@@ -39,6 +39,10 @@ from app.orchestration.service import (
     execute_stage3_verification,
 )
 from app.verification.worker import IsolatedVerificationWorker
+from app.reasoning.context_builder import (
+    DEFAULT_MAX_CONTEXT_BYTES,
+    build_reasoning_context,
+)
 from app.reasoning.prompts import EXPLANATION_LEVEL_GUIDANCE, ExplanationLevel
 from app.reasoning.schemas import SolutionStatus
 from app.reasoning.service import ReasoningService
@@ -180,6 +184,7 @@ class MultiQuestionSolveService:
         langfuse_hook: LangfuseTracingHook | None = None,
         cost_tracker: ConfiguredCostTracker | None = None,
         max_concurrency: int = 3,
+        max_context_bytes: int = DEFAULT_MAX_CONTEXT_BYTES,
     ) -> None:
         self._extraction_service = extraction_service
         self._reasoning_service = reasoning_service
@@ -190,6 +195,7 @@ class MultiQuestionSolveService:
         self._langfuse_hook = langfuse_hook
         self._cost_tracker = cost_tracker
         self._max_concurrency = max(1, max_concurrency)
+        self._max_context_bytes = max(1, max_context_bytes)
 
     def _estimate_cost(
         self,
@@ -257,6 +263,7 @@ class MultiQuestionSolveService:
         image_meta,
         solving_instruction: str | None,
         explanation_level: ExplanationLevel,
+        shared_contexts=(),
     ) -> tuple[QuestionSolveResult, StageTelemetry]:
         qid = question.question_id or "q1"
         q_corr = f"{request_id}:{qid}"
@@ -304,13 +311,27 @@ class MultiQuestionSolveService:
             )
 
         async with semaphore:
+            reasoning_ctx = build_reasoning_context(
+                question,
+                shared_contexts,
+                max_context_bytes=self._max_context_bytes,
+            )
+            solve_kwargs: dict[str, object] = {
+                "extraction": question,
+                "request_id": q_corr,
+                "solving_instruction": solving_instruction,
+                "explanation_level": explanation_level,
+            }
+            if (
+                isinstance(self._reasoning_service, ReasoningService)
+                or reasoning_ctx.shared_contexts
+                or reasoning_ctx.evidence_items
+                or reasoning_ctx.sub_questions
+                or reasoning_ctx.requires_conservative_status
+            ):
+                solve_kwargs["reasoning_context"] = reasoning_ctx
             try:
-                reasoning = await self._reasoning_service.solve(
-                    extraction=question,
-                    request_id=q_corr,
-                    solving_instruction=solving_instruction,
-                    explanation_level=explanation_level,
-                )
+                reasoning = await self._reasoning_service.solve(**solve_kwargs)  # type: ignore[arg-type]
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -519,6 +540,7 @@ class MultiQuestionSolveService:
                     image_meta=ext_result.image,
                     solving_instruction=clean_solving,
                     explanation_level=level,
+                    shared_contexts=ext_result.shared_contexts,
                 )
                 for idx, q in enumerate(selected, start=1)
             ]

@@ -12,6 +12,7 @@ from app.extraction.schemas import ExtractedQuestion
 from app.observability.context import TraceContext, get_correlation_id, trace_scope
 from app.observability.metrics import measure_latency
 from app.providers.base import ProviderRequest, ReasoningProvider
+from app.reasoning.context_builder import ReasoningContext
 from app.reasoning.prompts import (
     REASONING_PROMPT_VERSION,
     REASONING_PROMPT_VERSION_V2,
@@ -102,6 +103,7 @@ class ReasoningService:
         request_id: str | None = None,
         solving_instruction: str | None = None,
         explanation_level: ExplanationLevel = "standard",
+        reasoning_context: ReasoningContext | None = None,
     ) -> ReasoningResponse:
         """Generate structured reasoning output without claiming deterministic verification."""
         req_id = request_id or get_correlation_id() or uuid4().hex
@@ -152,24 +154,31 @@ class ReasoningService:
                 ),
             },
         )
-        uncertainty_inherited = (
+        base_uncertainty = (
             extraction.has_uncertainty
             or bool(extraction.uncertain_regions)
             or bool(extraction.missing_or_unreadable_regions)
         )
+        ctx_conservative = bool(
+            reasoning_context is not None and reasoning_context.requires_conservative_status
+        )
+        uncertainty_inherited = base_uncertainty or ctx_conservative
         if uncertainty_inherited and result.solution_status == SolutionStatus.SOLVED:
+            notes: list[str] = []
+            if base_uncertainty:
+                notes.append(
+                    extraction.uncertainty_summary
+                    or "Input extraction reported OCR uncertainty."
+                )
+            if reasoning_context is not None:
+                notes.extend(reasoning_context.uncertainty_reasons)
+                notes.extend(reasoning_context.validation_issues)
+            if not notes:
+                notes.append("Input extraction reported OCR uncertainty.")
             result = result.model_copy(
                 update={
                     "solution_status": SolutionStatus.AMBIGUOUS,
-                    "ambiguities": list(
-                        dict.fromkeys(
-                            [
-                                *result.ambiguities,
-                                extraction.uncertainty_summary
-                                or "Input extraction reported OCR uncertainty.",
-                            ]
-                        )
-                    ),
+                    "ambiguities": list(dict.fromkeys([*result.ambiguities, *notes])),
                 }
             )
 
