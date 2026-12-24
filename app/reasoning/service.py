@@ -1,6 +1,7 @@
 """Async reasoning service wrapping OpenAIProvider with strict schema validation."""
 
 import json
+import math
 from typing import Literal
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from app.reasoning.context_builder import ReasoningContext
 from app.reasoning.prompts import (
     REASONING_PROMPT_VERSION,
     REASONING_PROMPT_VERSION_V2,
+    REASONING_PROMPT_VERSION_V3,
     ExplanationLevel,
     build_reasoning_prompts,
     get_reasoning_response_schema,
@@ -31,6 +33,58 @@ from app.verification.source_catalog import build_source_catalog
 
 logger = get_logger(__name__)
 MAX_IR_JSON_BYTES = 16_384
+DEFAULT_MAX_PROVIDER_INPUT_BYTES = 98_304
+
+
+def estimate_provider_input_budget(
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    response_schema: dict[str, object],
+) -> tuple[int, int]:
+    """Return `(utf8_bytes, conservative_estimated_tokens)` for the full provider input.
+
+    No heavyweight tokenizer dependency is installed; uses a conservative
+    3-bytes-per-token upper-bound estimate over UTF-8 bytes of system prompt,
+    user prompt, and serialized response schema.
+    """
+    schema_json = json.dumps(response_schema, ensure_ascii=False, separators=(",", ":"))
+    total_bytes = (
+        len(system_prompt.encode("utf-8"))
+        + len(user_prompt.encode("utf-8"))
+        + len(schema_json.encode("utf-8"))
+    )
+    estimated_tokens = math.ceil(total_bytes / 3.0)
+    return total_bytes, estimated_tokens
+
+
+def _find_hallucinated_ids(
+    result: ReasoningResult,
+    *,
+    extraction: ExtractedQuestion,
+    reasoning_context: ReasoningContext | None,
+) -> list[str]:
+    """Deterministically detect model-reported evidence/context IDs not supplied."""
+    allowed_evidence = {e.evidence_id for e in extraction.evidence_items}
+    allowed_contexts = set(extraction.shared_context_ids)
+    if reasoning_context is not None:
+        allowed_evidence.update(e.evidence_id for e in reasoning_context.evidence_items)
+        allowed_contexts.update(c.context_id for c in reasoning_context.shared_contexts)
+
+    bad: list[str] = []
+    for ev_id in result.evidence_used_ids:
+        if ev_id not in allowed_evidence:
+            bad.append(f"Hallucinated evidence_used_id '{ev_id}'.")
+    for ctx_id in result.shared_context_used_ids:
+        if ctx_id not in allowed_contexts:
+            bad.append(f"Hallucinated shared_context_used_id '{ctx_id}'.")
+    for sub in result.sub_answers:
+        for ev_id in sub.evidence_ids_used:
+            if ev_id not in allowed_evidence:
+                bad.append(
+                    f"Hallucinated evidence_id '{ev_id}' in sub_answer '{sub.sub_question_id}'."
+                )
+    return bad
 
 
 def parse_reasoning_result_with_ir_status(
@@ -86,10 +140,12 @@ class ReasoningService:
         provider: ReasoningProvider | None,
         model_name: str,
         prompt_version: str = REASONING_PROMPT_VERSION,
+        max_provider_input_bytes: int = DEFAULT_MAX_PROVIDER_INPUT_BYTES,
     ) -> None:
         self._provider = provider
         self._model_name = model_name
         self._prompt_version = prompt_version
+        self._max_provider_input_bytes = max(1, max_provider_input_bytes)
 
     def _ensure_provider(self) -> ReasoningProvider:
         if self._provider is None:
@@ -119,8 +175,63 @@ class ReasoningService:
             solving_instruction=solving_instruction,
             explanation_level=explanation_level,
             source_catalog=source_catalog,
+            reasoning_context=(
+                reasoning_context
+                if self._prompt_version == REASONING_PROMPT_VERSION_V3
+                else None
+            ),
         )
         schema = get_reasoning_response_schema()
+
+        # Stage C4.2 aggregate provider-input budget check BEFORE provider submission.
+        input_bytes, estimated_tokens = estimate_provider_input_budget(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_schema=schema,
+        )
+        if input_bytes > self._max_provider_input_bytes:
+            reason = (
+                f"Aggregate provider input ({input_bytes} UTF-8 bytes, "
+                f"~{estimated_tokens} tokens) exceeds configured budget "
+                f"({self._max_provider_input_bytes} bytes); request withheld without "
+                "silent truncation."
+            )
+            logger.warning(
+                "Reasoning request blocked by aggregate input budget",
+                extra={
+                    "request_id": req_id,
+                    "input_bytes": input_bytes,
+                    "estimated_tokens": estimated_tokens,
+                    "max_provider_input_bytes": self._max_provider_input_bytes,
+                    "prompt_version": prompt_version,
+                },
+            )
+            insufficient = ReasoningResult(
+                interpreted_question=extraction.question_text or "[empty question]",
+                proposed_final_answer=None,
+                solution_status=SolutionStatus.AMBIGUOUS,
+                ambiguities=[reason],
+                insufficiency_reason=reason,
+            )
+            return ReasoningResponse(
+                request_id=req_id,
+                solution_status=SolutionStatus.AMBIGUOUS,
+                deterministic_verified=False,
+                verification_status="not_verified",
+                ir_parse_status="missing",
+                reasoning=insufficient,
+                uncertainty_inherited=True,
+                usage=ReasoningUsageMetadata(
+                    provider="openai",
+                    model=self._model_name,
+                    prompt_version=prompt_version,
+                    input_tokens=None,
+                    output_tokens=None,
+                    total_tokens=None,
+                    latency_ms=0.0,
+                    retry_count=0,
+                ),
+            )
 
         trace_ctx = TraceContext(correlation_id=req_id, operation_name="reasoning")
         with trace_scope(trace_ctx):
@@ -154,6 +265,11 @@ class ReasoningService:
                 ),
             },
         )
+        hallucinated_id_issues = _find_hallucinated_ids(
+            result,
+            extraction=extraction,
+            reasoning_context=reasoning_context,
+        )
         base_uncertainty = (
             extraction.has_uncertainty
             or bool(extraction.uncertain_regions)
@@ -162,7 +278,7 @@ class ReasoningService:
         ctx_conservative = bool(
             reasoning_context is not None and reasoning_context.requires_conservative_status
         )
-        uncertainty_inherited = base_uncertainty or ctx_conservative
+        uncertainty_inherited = base_uncertainty or ctx_conservative or bool(hallucinated_id_issues)
         if uncertainty_inherited and result.solution_status == SolutionStatus.SOLVED:
             notes: list[str] = []
             if base_uncertainty:
@@ -173,12 +289,15 @@ class ReasoningService:
             if reasoning_context is not None:
                 notes.extend(reasoning_context.uncertainty_reasons)
                 notes.extend(reasoning_context.validation_issues)
+            notes.extend(hallucinated_id_issues)
             if not notes:
                 notes.append("Input extraction reported OCR uncertainty.")
             result = result.model_copy(
                 update={
                     "solution_status": SolutionStatus.AMBIGUOUS,
                     "ambiguities": list(dict.fromkeys([*result.ambiguities, *notes])),
+                    "insufficiency_reason": result.insufficiency_reason
+                    or (hallucinated_id_issues[0] if hallucinated_id_issues else None),
                 }
             )
 

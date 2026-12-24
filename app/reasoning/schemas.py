@@ -19,6 +19,25 @@ class SolutionStatus(str, Enum):
     UNSOLVABLE = "unsolvable"
 
 
+MAX_SUB_ANSWERS = 30
+MAX_USED_IDS = 50
+
+
+class SubQuestionAnswer(BaseModel):
+    """Structured per-subpart answer proposal for multipart questions (Stage C4.2).
+
+    Model-generated subanswers and evidence IDs are proposals, never verified proof.
+    """
+
+    sub_question_id: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(..., min_length=1, max_length=32)
+    proposed_answer: str | None = Field(default=None, max_length=4_000)
+    status: SolutionStatus = SolutionStatus.SOLVED
+    depends_on: list[str] = Field(default_factory=list, max_length=MAX_SUB_ANSWERS)
+    evidence_ids_used: list[str] = Field(default_factory=list, max_length=MAX_USED_IDS)
+    ambiguities: list[str] = Field(default_factory=list, max_length=20)
+
+
 class ReasoningStep(BaseModel):
     """Single concise step in the structured solution trace."""
 
@@ -93,6 +112,26 @@ class ReasoningResult(BaseModel):
         description=(
             "Optional non-authoritative Stage C2 domain/task-intent classification proposal."
         ),
+    )
+    sub_answers: list[SubQuestionAnswer] = Field(
+        default_factory=list,
+        max_length=MAX_SUB_ANSWERS,
+        description="Optional per-subpart answers for multipart questions (Stage C4.2).",
+    )
+    evidence_used_ids: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_USED_IDS,
+        description="Non-authoritative list of evidence IDs the model reports using.",
+    )
+    shared_context_used_ids: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_USED_IDS,
+        description="Non-authoritative list of shared context IDs the model reports using.",
+    )
+    insufficiency_reason: str | None = Field(
+        default=None,
+        max_length=2_000,
+        description="Explicit reason when evidence/context is insufficient to answer reliably.",
     )
 
 
