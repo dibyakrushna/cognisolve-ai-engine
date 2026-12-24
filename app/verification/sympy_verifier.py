@@ -35,6 +35,12 @@ _ALLOWED_SYMBOL_NAMES: frozenset[str] = frozenset(
     | {chr(c) for c in range(ord("A"), ord("Z") + 1)}
     | {"alpha", "beta", "gamma", "theta"}
 )
+# Safe indexed mathematical symbol names (e.g., S24, S_24, T10, a_1) — blocks arbitrary identifiers.
+_INDEXED_SYMBOL_RE = re.compile(r"^[A-Za-z]_?\d{1,3}$")
+
+
+def _is_allowed_symbol(name: str) -> bool:
+    return name in _ALLOWED_SYMBOL_NAMES or bool(_INDEXED_SYMBOL_RE.match(name))
 
 _ALLOWED_CONSTANTS: dict[str, sp.Expr] = {
     "pi": sp.pi,
@@ -122,7 +128,7 @@ def _convert_ast_node(node: ast.AST, symbols: dict[str, sp.Symbol]) -> sp.Expr:
     if isinstance(node, ast.Name):
         if node.id in _ALLOWED_CONSTANTS:
             return _ALLOWED_CONSTANTS[node.id]
-        if node.id not in _ALLOWED_SYMBOL_NAMES:
+        if not _is_allowed_symbol(node.id):
             raise UnsafeExpressionError(f"Symbol '{node.id}' is not in the allowed set.")
         if node.id not in symbols:
             if len(symbols) >= MAX_SYMBOLS:
@@ -261,7 +267,7 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
 
         subs_map: dict[sp.Symbol, sp.Expr] = {}
         for var_name, raw_val in request.substitutions.items():
-            if var_name not in _ALLOWED_SYMBOL_NAMES:
+            if not _is_allowed_symbol(var_name):
                 raise UnsafeExpressionError(f"Variable '{var_name}' is not allowed.")
             val_expr, _ = safe_parse_expression(raw_val)
             subs_map[sp.Symbol(var_name)] = val_expr
@@ -275,7 +281,7 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
             proposed_answer=request.proposed_answer,
         )
 
-    # Case 1: Explicit variable substitutions -> check EVERY equation holds.
+    # Case 1: Explicit variable substitutions -> check EVERY equation AND optional target_expression.
     if subs_map:
         checks: list[dict[str, Any]] = []
         all_ok = True
@@ -296,14 +302,56 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
             checks.append({"equation": eq_str, "satisfied": equal, "comparison": detail})
             if not equal:
                 all_ok = False
+
+        if request.target_expression:
+            try:
+                target_expr, _ = safe_parse_expression(request.target_expression)
+                proposed_expr, _ = safe_parse_expression(request.proposed_answer)
+            except UnsafeExpressionError as exc:
+                return VerificationResult(
+                    request_id=req_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                    reason=str(exc),
+                    expression="; ".join(raw_equations),
+                    proposed_answer=request.proposed_answer,
+                    details={"checks": checks},
+                )
+            evaluated_target = sp.simplify(target_expr.subs(subs_map))
+            target_ok, target_detail = _expressions_equal(
+                evaluated_target, proposed_expr, request.tolerance
+            )
+            if target_ok is None:
+                return VerificationResult(
+                    request_id=req_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                    reason="Could not compare target expression with proposed answer.",
+                    expression="; ".join(raw_equations),
+                    proposed_answer=request.proposed_answer,
+                    details={"checks": checks, "detail": target_detail},
+                )
+            checks.append(
+                {
+                    "check": "target_expression",
+                    "target": request.target_expression,
+                    "evaluated": str(evaluated_target),
+                    "proposed": request.proposed_answer,
+                    "satisfied": target_ok,
+                    "comparison": target_detail,
+                }
+            )
+            if not target_ok:
+                all_ok = False
+
         return VerificationResult(
             request_id=req_id,
             status=VerificationStatus.VERIFIED if all_ok else VerificationStatus.INCORRECT,
             method=VerificationMethod.SYMPY_MULTI_EQUATION,
             reason=(
-                "All equations and constraints are satisfied by the supplied substitutions."
+                "All equations and target answer checks passed."
                 if all_ok
-                else "One or more equations are NOT satisfied by the supplied substitutions."
+                else "One or more equations or target answer checks FAILED."
             ),
             expression="; ".join(raw_equations),
             proposed_answer=request.proposed_answer,
@@ -325,12 +373,18 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
                 proposed_answer=request.proposed_answer,
             )
 
-        # Solve for variables appearing in the equations (preferring ones not in proposed_answer).
-        solve_vars = [
+        # Solve for target symbols first, then remaining equation symbols not in proposed_answer.
+        preferred = [
             sym
             for name, sym in all_symbols.items()
-            if name not in prop_syms and (name in target_syms or len(parsed_eqs) == 1)
+            if name not in prop_syms and name in target_syms
         ]
+        others = [
+            sym
+            for name, sym in all_symbols.items()
+            if name not in prop_syms and name not in target_syms
+        ]
+        solve_vars = preferred + others
         if not solve_vars:
             solve_vars = list(all_symbols.values())
         try:
@@ -496,7 +550,7 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
                 expression=request.equation,
                 proposed_answer=request.proposed_answer,
             )
-        if request.variable not in _ALLOWED_SYMBOL_NAMES:
+        if not _is_allowed_symbol(request.variable):
             return VerificationResult(
                 request_id=req_id,
                 status=VerificationStatus.UNVERIFIABLE,
