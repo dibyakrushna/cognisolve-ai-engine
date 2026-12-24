@@ -109,6 +109,7 @@ See [docs/evaluation-strategy.md](docs/evaluation-strategy.md) for dataset forma
 | `EXTRACTION_ENABLE_AUTO_RESIZE` | `true` | Aspect-ratio-preserving downscale toggle |
 | `EXTRACTION_ENABLE_CONDITIONAL_REEXTRACTION` | `false` | Optional second attempt on invalid output (off by default) |
 | `EXTRACTION_PROMPT_VERSION` | `1.0.0` | Versioned extraction prompt selector |
+| `MODEL_PRICING_JSON` | empty | Optional JSON pricing map (USD per 1M tokens) keyed by `<provider>:<model>` (or `<provider>:*`). Unknown pricing or missing tokens yield `estimated_cost: null` (never fabricated). |
 
 ### Docker
 

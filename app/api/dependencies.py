@@ -12,7 +12,7 @@ from app.governance.audit import AuditExporter, StructuredLogAuditExporter
 from app.governance.config import PolicyConfig, QualityGateConfig
 from app.governance.engine import RuntimePolicyEngine
 from app.governance.interfaces import ConfiguredQualityGate, PolicyEngine, QualityGate
-from app.observability.langfuse_adapter import LangfuseAdapter
+from app.observability.cost import ConfiguredCostTracker
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
 from app.orchestration.service import SolveOrchestrationService
 from app.providers.gemini import GeminiProvider
@@ -69,18 +69,16 @@ def provide_audit_exporter() -> AuditExporter:
     return StructuredLogAuditExporter()
 
 
-def provide_langfuse_hook(settings: SettingsDep) -> LangfuseTracingHook:
-    """Provide optional Langfuse adapter when enabled, else NoOpLangfuseHook."""
-    if settings.langfuse_enabled and settings.has_langfuse_credentials:
-        assert settings.langfuse_public_key is not None
-        assert settings.langfuse_secret_key is not None
-        return LangfuseAdapter(
-            enabled=True,
-            public_key=settings.langfuse_public_key.get_secret_value(),
-            secret_key=settings.langfuse_secret_key.get_secret_value(),
-            host=settings.langfuse_host,
-        )
-    return NoOpLangfuseHook()
+def provide_langfuse_hook(request: Request) -> LangfuseTracingHook:
+    """Return the lifespan-managed Langfuse hook from app state (never creates clients)."""
+    hook = getattr(request.app.state, "langfuse_hook", None)
+    return hook if hook is not None else NoOpLangfuseHook()
+
+
+def provide_cost_tracker(request: Request) -> ConfiguredCostTracker:
+    """Return the app-level stateless ConfiguredCostTracker from app state."""
+    tracker = getattr(request.app.state, "cost_tracker", None)
+    return tracker if tracker is not None else ConfiguredCostTracker()
 
 
 def provide_gemini_provider(request: Request) -> GeminiProvider | None:
@@ -138,6 +136,7 @@ def provide_solve_service(
     policy_engine: Annotated[PolicyEngine, Depends(provide_policy_engine)],
     audit_exporter: Annotated[AuditExporter, Depends(provide_audit_exporter)],
     langfuse_hook: Annotated[LangfuseTracingHook, Depends(provide_langfuse_hook)],
+    cost_tracker: Annotated[ConfiguredCostTracker, Depends(provide_cost_tracker)],
 ) -> SolveOrchestrationService:
     """Provide stateless SolveOrchestrationService with default runtime governance enabled."""
     return SolveOrchestrationService(
@@ -146,4 +145,5 @@ def provide_solve_service(
         policy_engine=policy_engine,
         audit_exporter=audit_exporter,
         langfuse_hook=langfuse_hook,
+        cost_tracker=cost_tracker,
     )

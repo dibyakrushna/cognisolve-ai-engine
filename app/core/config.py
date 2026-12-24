@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str | None = None
+    # Optional JSON pricing map (USD per 1M tokens) keyed by '<provider>:<model>'
+    # Example: {"openai:gpt-4.1": {"input_per_1m_usd": 2.0, "output_per_1m_usd": 8.0}}
+    model_pricing_json: str | None = None
 
     @model_validator(mode="after")
     def _validate_thresholds(self) -> "Settings":

@@ -11,6 +11,9 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.observability.context import TraceContext, trace_scope
+from app.observability.cost import ConfiguredCostTracker, parse_pricing_config
+from app.observability.langfuse_adapter import LangfuseAdapter
+from app.observability.langfuse_hook import NoOpLangfuseHook
 from app.providers.gemini import GoogleGenAIGeminiProvider
 from app.providers.openai import OpenAIReasoningProvider
 
@@ -41,6 +44,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             retry_base_delay_seconds=settings.openai_retry_base_delay_seconds,
             temperature=settings.openai_temperature,
         )
+    if (
+        settings.langfuse_enabled
+        and settings.has_langfuse_credentials
+        and isinstance(getattr(app.state, "langfuse_hook", None), NoOpLangfuseHook)
+    ):
+        assert settings.langfuse_public_key is not None
+        assert settings.langfuse_secret_key is not None
+        adapter = LangfuseAdapter(
+            enabled=True,
+            public_key=settings.langfuse_public_key.get_secret_value(),
+            secret_key=settings.langfuse_secret_key.get_secret_value(),
+            host=settings.langfuse_host,
+        )
+        await adapter.initialize()
+        app.state.langfuse_hook = adapter
     logger.info(
         "Starting service",
         extra={
@@ -60,6 +78,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if openai_provider is not None:
             await openai_provider.close()
             app.state.openai_provider = None
+        langfuse_hook = getattr(app.state, "langfuse_hook", None)
+        if langfuse_hook is not None:
+            try:
+                await langfuse_hook.aclose()
+            except Exception as exc:
+                logger.warning(
+                    "Error while closing Langfuse hook",
+                    extra={"error_type": type(exc).__name__},
+                )
+            app.state.langfuse_hook = NoOpLangfuseHook()
         logger.info("Shutting down service", extra={"service": settings.app_name})
 
 
@@ -85,6 +113,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved_settings
     app.state.gemini_provider = None
     app.state.openai_provider = None
+    app.state.langfuse_hook = NoOpLangfuseHook()
+    app.state.cost_tracker = ConfiguredCostTracker(
+        parse_pricing_config(resolved_settings.model_pricing_json)
+    )
 
     header_name = resolved_settings.correlation_id_header
 

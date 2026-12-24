@@ -14,7 +14,9 @@ from app.governance.audit import AuditExporter
 from app.governance.interfaces import PolicyEngine
 from app.governance.schemas import AuditDecision, GovernanceDecision
 from app.observability.context import TraceContext, get_correlation_id, trace_scope
+from app.observability.cost import ConfiguredCostTracker
 from app.observability.langfuse_hook import LangfuseTracingHook
+from app.observability.metrics import CostEstimate, TokenUsage
 from app.observability.telemetry import PipelineTelemetry, StageTelemetry
 from app.orchestration.schemas import SolveResponse, SolveUsageSummary
 from app.reasoning.schemas import ReasoningResponse, SolutionStatus
@@ -131,6 +133,7 @@ class SolveOrchestrationService:
         policy_engine: PolicyEngine | None = None,
         audit_exporter: AuditExporter | None = None,
         langfuse_hook: LangfuseTracingHook | None = None,
+        cost_tracker: ConfiguredCostTracker | None = None,
     ) -> None:
         self._extraction_service = extraction_service
         self._reasoning_service = reasoning_service
@@ -138,6 +141,94 @@ class SolveOrchestrationService:
         self._policy_engine = policy_engine
         self._audit_exporter = audit_exporter
         self._langfuse_hook = langfuse_hook
+        self._cost_tracker = cost_tracker
+
+    def _estimate_stage_cost(
+        self,
+        *,
+        provider: str,
+        model: str,
+        input_tokens: int | None,
+        output_tokens: int | None,
+    ) -> CostEstimate | None:
+        if self._cost_tracker is None:
+            return None
+        try:
+            return self._cost_tracker.estimate_optional(
+                provider=provider,
+                model=model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Cost estimation failed; continuing with estimated_cost=None",
+                extra={"provider": provider, "model": model, "error_type": type(exc).__name__},
+            )
+            return None
+
+    async def _emit_langfuse_span(
+        self,
+        *,
+        context: TraceContext,
+        name: str,
+        stages: list[StageTelemetry],
+        governance_decision: str | None,
+    ) -> None:
+        if self._langfuse_hook is None or not self._langfuse_hook.is_enabled():
+            return
+        usage_by_stage = [
+            {
+                "stage": s.stage,
+                "provider": s.provider,
+                "model": s.model,
+                "input_tokens": s.input_tokens,
+                "output_tokens": s.output_tokens,
+                "total_tokens": s.total_tokens,
+            }
+            for s in stages
+            if s.provider is not None or s.model is not None
+        ]
+        # Construct aggregate TokenUsage only when all AI stages reported exact ints.
+        ai_stages = [s for s in stages if s.provider is not None and s.model is not None]
+        token_usage: TokenUsage | None = None
+        if len(ai_stages) == 1:
+            st = ai_stages[0]
+            if st.input_tokens is not None and st.output_tokens is not None:
+                token_usage = TokenUsage(
+                    provider=st.provider or "unknown",
+                    model=st.model or "unknown",
+                    input_tokens=st.input_tokens,
+                    output_tokens=st.output_tokens,
+                )
+        elif ai_stages and all(
+            s.input_tokens is not None and s.output_tokens is not None for s in ai_stages
+        ):
+            # Forward aggregate counts without coercing missing values to 0.
+            token_usage = TokenUsage(
+                provider="multi",
+                model=",".join(f"{s.provider}:{s.model}" for s in ai_stages),
+                input_tokens=sum(s.input_tokens for s in ai_stages if s.input_tokens is not None),
+                output_tokens=sum(
+                    s.output_tokens for s in ai_stages if s.output_tokens is not None
+                ),
+            )
+
+        try:
+            await self._langfuse_hook.record_span(
+                context=context,
+                name=name,
+                usage=token_usage,
+                metadata={
+                    "governance_decision": governance_decision,
+                    "usage_by_stage": usage_by_stage,
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                "Langfuse span hook failed; continuing request",
+                extra={"span_name": name, "error_type": type(exc).__name__},
+            )
 
     async def _run_governance(
         self,
@@ -246,6 +337,12 @@ class SolveOrchestrationService:
                         output_tokens=extraction.usage.output_tokens,
                         total_tokens=extraction.usage.total_tokens,
                         retry_count=extraction.usage.retry_count,
+                        estimated_cost=self._estimate_stage_cost(
+                            provider=extraction.usage.provider,
+                            model=extraction.usage.model,
+                            input_tokens=extraction.usage.input_tokens,
+                            output_tokens=extraction.usage.output_tokens,
+                        ),
                     )
                 )
                 if await _client_gone():
@@ -288,12 +385,12 @@ class SolveOrchestrationService:
                         governance_decision=audit.decision.value if audit else None,
                         policy_version=audit.policy_version if audit else None,
                     )
-                    if self._langfuse_hook is not None and self._langfuse_hook.is_enabled():
-                        await self._langfuse_hook.record_span(
-                            context=trace_ctx,
-                            name="solve_early_stop",
-                            metadata={"governance_decision": telemetry.governance_decision},
-                        )
+                    await self._emit_langfuse_span(
+                        context=trace_ctx,
+                        name="solve_early_stop",
+                        stages=stages,
+                        governance_decision=telemetry.governance_decision,
+                    )
                     response = SolveResponse(
                         request_id=req_id,
                         status="needs_review",
@@ -334,6 +431,12 @@ class SolveOrchestrationService:
                         output_tokens=reasoning.usage.output_tokens,
                         total_tokens=reasoning.usage.total_tokens,
                         retry_count=reasoning.usage.retry_count,
+                        estimated_cost=self._estimate_stage_cost(
+                            provider=reasoning.usage.provider,
+                            model=reasoning.usage.model,
+                            input_tokens=reasoning.usage.input_tokens,
+                            output_tokens=reasoning.usage.output_tokens,
+                        ),
                     )
                 )
                 if await _client_gone():
@@ -448,12 +551,12 @@ class SolveOrchestrationService:
                     governance_decision=audit.decision.value if audit else None,
                     policy_version=audit.policy_version if audit else None,
                 )
-                if self._langfuse_hook is not None and self._langfuse_hook.is_enabled():
-                    await self._langfuse_hook.record_span(
-                        context=trace_ctx,
-                        name="solve_completed",
-                        metadata={"governance_decision": telemetry.governance_decision},
-                    )
+                await self._emit_langfuse_span(
+                    context=trace_ctx,
+                    name="solve_completed",
+                    stages=stages,
+                    governance_decision=telemetry.governance_decision,
+                )
 
                 response = SolveResponse(
                     request_id=req_id,

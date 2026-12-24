@@ -28,6 +28,10 @@ class LangfuseTracingHook(ABC):
     ) -> None:
         """Forward a sanitized trace span to Langfuse."""
 
+    async def aclose(self) -> None:
+        """Flush and release any underlying resources (no-op by default)."""
+        return None
+
 
 class NoOpLangfuseHook(LangfuseTracingHook):
     """Default no-op hook used when Langfuse credentials are absent or disabled."""

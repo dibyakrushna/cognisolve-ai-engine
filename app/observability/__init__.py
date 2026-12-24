@@ -7,7 +7,12 @@ from app.observability.context import (
     trace_context_var,
     trace_scope,
 )
-from app.observability.cost import ConfiguredCostTracker, ModelPricing, PricingConfig
+from app.observability.cost import (
+    ConfiguredCostTracker,
+    ModelPricing,
+    PricingConfig,
+    parse_pricing_config,
+)
 from app.observability.langfuse_adapter import LangfuseAdapter
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
 from app.observability.logging import get_observed_logger, log_structured_event
@@ -41,6 +46,7 @@ __all__ = [
     "get_trace_context",
     "log_structured_event",
     "measure_latency",
+    "parse_pricing_config",
     "trace_context_var",
     "trace_scope",
 ]
