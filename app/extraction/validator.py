@@ -83,6 +83,7 @@ def validate_extraction(extraction: ExtractedQuestion) -> ExtractionValidationRe
                 )
             )
         seen_labels: set[str] = set()
+        seen_texts: dict[str, str] = {}
         for idx, opt in enumerate(options):
             normalized_label = opt.label.strip().upper()
             if normalized_label in seen_labels:
@@ -105,6 +106,22 @@ def validate_extraction(extraction: ExtractedQuestion) -> ExtractionValidationRe
                         message=f"MCQ option '{opt.label}' has empty text.",
                     )
                 )
+            else:
+                norm_text = re.sub(r"[\s,]+", "", opt.text.strip().lower())
+                if norm_text in seen_texts:
+                    issues.append(
+                        ExtractionValidationIssue(
+                            code="DUPLICATE_MCQ_OPTION_TEXT",
+                            severity="warning",
+                            field=f"mcq_options[{idx}].text",
+                            message=(
+                                f"MCQ option '{opt.label}' has the same normalized text as "
+                                f"option '{seen_texts[norm_text]}'; possible OCR digit duplication."
+                            ),
+                        )
+                    )
+                else:
+                    seen_texts[norm_text] = opt.label
             if opt.is_uncertain:
                 issues.append(
                     ExtractionValidationIssue(

@@ -34,9 +34,23 @@ class ModelVerificationHints(BaseModel):
 
     candidate_equation: str | None = None
     candidate_expression: str | None = None
+    equations: list[str] = Field(
+        default_factory=list,
+        description="Structured list of independent equations/constraints (never ';'-joined).",
+    )
+    substitutions: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional variable-to-value substitutions to check against equations.",
+    )
+    target_expression: str | None = Field(
+        default=None,
+        description="Optional expression to evaluate under the equation constraints.",
+    )
     variable: str | None = None
     proposed_value: str | None = None
-    suggested_check_type: Literal["equivalence", "substitution", "numeric", "none"] = "none"
+    suggested_check_type: Literal[
+        "equivalence", "substitution", "numeric", "multi_equation", "none"
+    ] = "none"
     notes: str | None = None
 
 

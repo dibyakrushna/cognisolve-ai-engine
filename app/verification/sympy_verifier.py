@@ -66,8 +66,36 @@ class UnsafeExpressionError(ValueError):
     """Raised when an expression violates the safe AST allowlist or limits."""
 
 
+def _insert_implicit_multiplication(expr: str) -> str:
+    """Safely insert '*' for common mathematical implicit multiplication forms.
+
+    Handles:
+    - `6a` -> `6*a`, `23d` -> `23*d`
+    - `12(2a+23d)` -> `12*(2*a+23*d)`
+    - `(q-1)(-1)` -> `(q-1)*(-1)`
+    - `(a+b)c` -> `(a+b)*c`
+    - `a(b+c)` -> `a*(b+c)` ONLY when `a` is NOT an allowlisted function name.
+    Never modifies attribute access (`.`), indexing (`[...]`), or multi-char
+    disallowed call names like `__import__(` or `eval(`.
+    """
+    out = expr
+    # 1. Digit immediately followed by letter or '(' -> insert '*'
+    out = re.sub(r"(\d)([A-Za-z(])", r"\1*\2", out)
+    # 2. ')' immediately followed by digit, letter, or '(' -> insert '*'
+    out = re.sub(r"(\))([0-9A-Za-z(])", r"\1*\2", out)
+    # 3. Single ASCII letter followed by '(' ONLY if not preceded by another identifier char
+    #    (preserves `sqrt(`, `sin(`, `eval(`, `open(`, `__import__(`, `obj.fn(` intact!)
+    def _letter_before_paren(match: re.Match[str]) -> str:
+        letter = match.group(1)
+        return f"{letter}*("
+
+    out = re.sub(r"(?<![A-Za-z0-9_.])([A-Za-z])\(", _letter_before_paren, out)
+    return out
+
+
 def _preprocess_caret(raw: str) -> str:
-    return raw.strip().replace("^", "**")
+    normalized = raw.strip().replace("^", "**").replace("×", "*").replace("−", "-")
+    return _insert_implicit_multiplication(normalized)
 
 
 def _ast_depth(node: ast.AST, current: int = 1) -> int:
@@ -192,9 +220,215 @@ def _expressions_equal(left: sp.Expr, right: sp.Expr, tolerance: float) -> tuple
         return None, f"evaluation_error={type(exc).__name__}"
 
 
+def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
+    """Verify multiple independent equations with optional substitutions or target check."""
+    req_id = request.request_id
+    raw_equations = list(request.equations)
+    if not raw_equations and request.equation:
+        raw_equations = [part.strip() for part in request.equation.split(";") if part.strip()]
+
+    if not raw_equations:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_MULTI_EQUATION,
+            reason="No equations provided for multi_equation verification.",
+            proposed_answer=request.proposed_answer,
+        )
+
+    parsed_eqs: list[sp.Eq] = []
+    all_symbols: dict[str, sp.Symbol] = {}
+    try:
+        for eq_str in raw_equations:
+            parts = eq_str.split("=")
+            if len(parts) != 2:
+                return VerificationResult(
+                    request_id=req_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                    reason=f"Each equation must contain exactly one '=' sign: '{eq_str}'.",
+                    expression="; ".join(raw_equations),
+                    proposed_answer=request.proposed_answer,
+                )
+            lhs, lhs_syms = safe_parse_expression(parts[0])
+            rhs, rhs_syms = safe_parse_expression(parts[1])
+            all_symbols.update(lhs_syms)
+            all_symbols.update(rhs_syms)
+            parsed_eqs.append(sp.Eq(lhs, rhs))
+
+        if len(all_symbols) > MAX_SYMBOLS:
+            raise UnsafeExpressionError("Combined equations exceed maximum distinct symbols.")
+
+        subs_map: dict[sp.Symbol, sp.Expr] = {}
+        for var_name, raw_val in request.substitutions.items():
+            if var_name not in _ALLOWED_SYMBOL_NAMES:
+                raise UnsafeExpressionError(f"Variable '{var_name}' is not allowed.")
+            val_expr, _ = safe_parse_expression(raw_val)
+            subs_map[sp.Symbol(var_name)] = val_expr
+    except UnsafeExpressionError as exc:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_MULTI_EQUATION,
+            reason=str(exc),
+            expression="; ".join(raw_equations),
+            proposed_answer=request.proposed_answer,
+        )
+
+    # Case 1: Explicit variable substitutions -> check EVERY equation holds.
+    if subs_map:
+        checks: list[dict[str, Any]] = []
+        all_ok = True
+        for eq_str, eq_obj in zip(raw_equations, parsed_eqs, strict=True):
+            equal, detail = _expressions_equal(
+                eq_obj.lhs.subs(subs_map), eq_obj.rhs.subs(subs_map), request.tolerance
+            )
+            if equal is None:
+                return VerificationResult(
+                    request_id=req_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                    reason=f"Could not evaluate constraint '{eq_str}'.",
+                    expression="; ".join(raw_equations),
+                    proposed_answer=request.proposed_answer,
+                    details={"detail": detail},
+                )
+            checks.append({"equation": eq_str, "satisfied": equal, "comparison": detail})
+            if not equal:
+                all_ok = False
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.VERIFIED if all_ok else VerificationStatus.INCORRECT,
+            method=VerificationMethod.SYMPY_MULTI_EQUATION,
+            reason=(
+                "All equations and constraints are satisfied by the supplied substitutions."
+                if all_ok
+                else "One or more equations are NOT satisfied by the supplied substitutions."
+            ),
+            expression="; ".join(raw_equations),
+            proposed_answer=request.proposed_answer,
+            details={"checks": checks},
+        )
+
+    # Case 2: Target expression under equation constraints (e.g., Q11 & Q13).
+    if request.target_expression:
+        try:
+            target_expr, target_syms = safe_parse_expression(request.target_expression)
+            proposed_expr, prop_syms = safe_parse_expression(request.proposed_answer)
+        except UnsafeExpressionError as exc:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason=str(exc),
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+
+        # Solve for variables appearing in the equations (preferring ones not in proposed_answer).
+        solve_vars = [
+            sym
+            for name, sym in all_symbols.items()
+            if name not in prop_syms and (name in target_syms or len(parsed_eqs) == 1)
+        ]
+        if not solve_vars:
+            solve_vars = list(all_symbols.values())
+        try:
+            solutions = sp.solve(parsed_eqs, solve_vars[: len(parsed_eqs)], dict=True)
+        except Exception as exc:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason=f"Could not solve equation system safely ({type(exc).__name__}).",
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+        if not solutions:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason="No symbolic solution found to verify target expression.",
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+        sol = solutions[0]
+        evaluated_target = sp.simplify(target_expr.subs(sol))
+        equal, detail = _expressions_equal(evaluated_target, proposed_expr, request.tolerance)
+        if equal is None:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason="Could not compare constrained target expression with proposed answer.",
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.VERIFIED if equal else VerificationStatus.INCORRECT,
+            method=VerificationMethod.SYMPY_MULTI_EQUATION,
+            reason=(
+                "Target expression satisfies all supplied equation constraints."
+                if equal
+                else "Target expression does NOT match proposed answer under constraints."
+            ),
+            expression="; ".join(raw_equations),
+            proposed_answer=request.proposed_answer,
+            details={"target": request.target_expression, "evaluated": str(evaluated_target), "comparison": detail},
+        )
+
+    # Case 3: Ground-truth numeric/constant identities (e.g. "2*8*14=224; 14=7*2; 8-2=14-8").
+    checks = []
+    all_ok = True
+    for eq_str, eq_obj in zip(raw_equations, parsed_eqs, strict=True):
+        if eq_obj.free_symbols:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason=(
+                    "Multi-equation check has free variables; provide 'substitutions' "
+                    "or 'target_expression'."
+                ),
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+        equal, detail = _expressions_equal(eq_obj.lhs, eq_obj.rhs, request.tolerance)
+        if equal is None:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason=f"Could not evaluate identity '{eq_str}'.",
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+        checks.append({"equation": eq_str, "satisfied": equal, "comparison": detail})
+        if not equal:
+            all_ok = False
+    return VerificationResult(
+        request_id=req_id,
+        status=VerificationStatus.VERIFIED if all_ok else VerificationStatus.INCORRECT,
+        method=VerificationMethod.SYMPY_MULTI_EQUATION,
+        reason=(
+            "All independent equations/identities hold deterministically."
+            if all_ok
+            else "One or more independent equations/identities failed."
+        ),
+        expression="; ".join(raw_equations),
+        proposed_answer=request.proposed_answer,
+        details={"checks": checks},
+    )
+
+
 def verify_math_claim(request: VerificationRequest) -> VerificationResult:
     """Independently verify a supported mathematical claim using SymPy."""
     req_id = request.request_id
+
+    if request.check_type == "multi_equation":
+        return _verify_multi_equation(request)
 
     if request.check_type == "equivalence":
         if not request.expression:

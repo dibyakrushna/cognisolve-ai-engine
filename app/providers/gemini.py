@@ -98,6 +98,25 @@ def _extract_token_counts(raw_response: Any) -> tuple[int | None, int | None, in
     )
 
 
+def _extract_extra_token_counts(raw_response: Any) -> tuple[int | None, int | None]:
+    """Read optional Gemini thought_tokens and cached_tokens without fabricating values."""
+    usage = getattr(raw_response, "usage_metadata", None)
+    if usage is None:
+        return None, None
+
+    def _safe_int(value: Any) -> int | None:
+        if isinstance(value, bool) or value is None:
+            return None
+        if isinstance(value, int) and value >= 0:
+            return value
+        return None
+
+    return (
+        _safe_int(getattr(usage, "thoughts_token_count", None)),
+        _safe_int(getattr(usage, "cached_content_token_count", None)),
+    )
+
+
 def _extract_text(raw_response: Any) -> str:
     """Safely extract text content from a Gemini response object."""
     text = getattr(raw_response, "text", None)
@@ -221,6 +240,7 @@ class GoogleGenAIGeminiProvider(GeminiProvider):
                 latency_ms = (perf_counter() - started_at) * 1000.0
                 content = _extract_text(raw_response)
                 input_tokens, output_tokens, total_tokens = _extract_token_counts(raw_response)
+                thought_tokens, cached_tokens = _extract_extra_token_counts(raw_response)
 
                 logger.info(
                     "Gemini extraction call completed",
@@ -231,6 +251,8 @@ class GoogleGenAIGeminiProvider(GeminiProvider):
                         "latency_ms": round(latency_ms, 2),
                         "input_tokens": input_tokens,
                         "output_tokens": output_tokens,
+                        "thought_tokens": thought_tokens,
+                        "cached_tokens": cached_tokens,
                         "total_tokens": total_tokens,
                     },
                 )
@@ -246,6 +268,8 @@ class GoogleGenAIGeminiProvider(GeminiProvider):
                     latency_ms=round(latency_ms, 2),
                     metadata={
                         "prompt_version": meta.get("prompt_version"),
+                        "thought_tokens": thought_tokens,
+                        "cached_tokens": cached_tokens,
                         "usage_available": any(
                             v is not None for v in (input_tokens, output_tokens, total_tokens)
                         ),

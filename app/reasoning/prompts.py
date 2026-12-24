@@ -41,7 +41,12 @@ Accuracy and separation rules:
 4. `explanation`: Provide a brief, clear student-friendly explanation.
 5. `assumptions` and `ambiguities`: Explicitly record missing data, uncertain OCR, or assumptions. Never invent missing MCQ options or values.
 6. `solution_status`: Use `"solved"`, `"ambiguous"`, `"incomplete"`, or `"unsolvable"`.
-7. `verification_metadata`: Optionally provide non-authoritative hints (`candidate_equation`, `candidate_expression`, `variable`, `proposed_value`, `suggested_check_type`) for independent SymPy checking.
+7. `verification_metadata`: Optionally provide non-authoritative structured hints for independent SymPy checking:
+   - Single equation substitution: `suggested_check_type="substitution"`, `candidate_equation`, `variable`, `proposed_value`.
+   - Multiple equations/constraints: `suggested_check_type="multi_equation"`, put EACH equation as its own item in `equations` (never pack multiple equations into `candidate_equation`), and supply either `substitutions` (e.g., `{"a": "2", "b": "8", "c": "14"}`) or `target_expression` + `proposed_value` (e.g., `target_expression="12*(2*a + 23*d)"`, `proposed_value="900"`).
+   - Equivalence or constant numeric checks: `suggested_check_type="equivalence"` or `"numeric"` with `candidate_expression` and `proposed_value`.
+   - Use standard explicit ASCII math (`*` for multiplication, `^` or `**` for powers, no LaTeX macros).
+   - Use `"none"` when deterministic verification is not applicable.
 8. NEVER claim or imply that your answer has been deterministically verified.
 
 Return only valid JSON matching the schema."""

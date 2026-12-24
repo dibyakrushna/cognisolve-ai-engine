@@ -59,7 +59,8 @@ Strict multi-question transcription rules:
 1. Extract EACH independent question as its own object inside `questions`, preserving original reading order.
 2. Assign a concise stable `question_id` (e.g., `"q1"`, `"q2"`, or `"q10"` when numbered) and preserve the printed `question_number` (e.g., `"10"`, `"11"`, `"12"`). Use null if no number is visible.
 3. Attach each MCQ option ONLY to its own question's `mcq_options` list (e.g., Q10 options stay in Q10, Q11 options stay in Q11). NEVER flatten options from multiple questions into one shared list.
-4. Preserve all mathematical operators, negative signs, decimal points, parentheses, brackets, superscripts, subscripts, fractions, and square/nth roots accurately using standard LaTeX or exact notation.
+4. Transcribe numeric MCQ options DIGIT-BY-DIGIT, paying special attention to the exact count of zeros (e.g., 7,900,000 vs 790,000) and negative signs. NEVER copy, duplicate, or infer an option from an adjacent option. If two options look suspiciously identical or digits are blurry, mark `is_uncertain: true` on that option and report it in `uncertain_regions`.
+5. Preserve all mathematical operators, negative signs, decimal points, parentheses, brackets, superscripts, subscripts, fractions, and square/nth roots accurately using standard LaTeX or exact notation.
 5. NEVER invent, guess, or complete missing question text or missing MCQ options.
 6. If tables exist, attach them to the relevant question's `tables`. If diagrams/figures exist, add concise factual descriptions to that question's `diagram_descriptions`.
 7. Report cropped, blurry, occluded, or unreadable regions in the relevant question's `missing_or_unreadable_regions` / `uncertain_regions` and page-level `missing_or_unreadable_regions` if outside any single question.

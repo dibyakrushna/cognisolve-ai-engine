@@ -20,18 +20,31 @@ class VerificationMethod(str, Enum):
     SYMPY_EQUIVALENCE = "sympy_equivalence"
     SYMPY_SUBSTITUTION = "sympy_equation_substitution"
     SYMPY_NUMERIC = "sympy_numeric_comparison"
+    SYMPY_MULTI_EQUATION = "sympy_multi_equation"
     NONE = "none"
 
 
 class VerificationRequest(BaseModel):
     """Independent request contract for POST /api/v1/verify."""
 
-    check_type: Literal["equivalence", "substitution", "numeric"]
+    check_type: Literal["equivalence", "substitution", "numeric", "multi_equation"]
     expression: str | None = Field(
         default=None, description="Reference expression (for equivalence or numeric checks)."
     )
     equation: str | None = Field(
         default=None, description="Single-equality equation like '2*x - 5 = 11' (for substitution)."
+    )
+    equations: list[str] = Field(
+        default_factory=list,
+        description="Structured list of independent equations/constraints (for multi_equation).",
+    )
+    substitutions: dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional variable-to-value substitutions checked against all equations.",
+    )
+    target_expression: str | None = Field(
+        default=None,
+        description="Optional expression to evaluate under the equation constraints.",
     )
     variable: str | None = Field(
         default=None, description="Variable name to substitute (e.g., 'x')."

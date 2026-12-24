@@ -96,6 +96,21 @@ def _build_verification_request(
     if not proposed or not proposed.strip():
         return None
 
+    if check_type == "multi_equation":
+        eq_list = list(hints.equations)
+        if not eq_list and hints.candidate_equation:
+            eq_list = [p.strip() for p in hints.candidate_equation.split(";") if p.strip()]
+        if not eq_list:
+            return None
+        return VerificationRequest(
+            check_type="multi_equation",
+            equations=eq_list,
+            substitutions=dict(hints.substitutions),
+            target_expression=hints.target_expression,
+            proposed_answer=proposed.strip(),
+            request_id=request_id,
+        )
+
     if check_type == "substitution":
         if not hints.candidate_equation or not hints.variable:
             return None

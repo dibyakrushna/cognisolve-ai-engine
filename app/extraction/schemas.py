@@ -115,13 +115,20 @@ class ExtractionUncertaintyInfo(BaseModel):
 
 
 class ExtractionUsageMetadata(BaseModel):
-    """Provider-reported usage metadata (null when unavailable; never fabricated)."""
+    """Provider-reported usage metadata (null when unavailable; never fabricated).
+
+    Note: Gemini `total_tokens` may exceed `input_tokens + output_tokens` because
+    Google includes internal reasoning (`thought_tokens`) and/or `cached_tokens`
+    in `total_token_count`. Do not silently overwrite provider-reported totals.
+    """
 
     provider: str
     model: str
     prompt_version: str
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
+    thought_tokens: int | None = Field(default=None, ge=0)
+    cached_tokens: int | None = Field(default=None, ge=0)
     total_tokens: int | None = Field(default=None, ge=0)
     latency_ms: float | None = Field(default=None, ge=0.0)
     retry_count: int = Field(default=0, ge=0)
