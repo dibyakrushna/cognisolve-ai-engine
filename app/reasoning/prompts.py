@@ -42,9 +42,11 @@ Accuracy and separation rules:
 5. `assumptions` and `ambiguities`: Explicitly record missing data, uncertain OCR, or assumptions. Never invent missing MCQ options or values.
 6. `solution_status`: Use `"solved"`, `"ambiguous"`, `"incomplete"`, or `"unsolvable"`.
 7. `verification_metadata`: Optionally provide non-authoritative structured hints for independent SymPy checking:
-   - Single equation substitution: `suggested_check_type="substitution"`, `candidate_equation`, `variable`, `proposed_value`.
+   - Single equation substitution: `suggested_check_type="substitution"`, `candidate_equation`, `variable`, `proposed_value`, and include ALL known constant parameters in `substitutions` (e.g., `substitutions={"a": "4", "d": "5"}`).
    - Multiple equations/constraints: `suggested_check_type="multi_equation"`, put EACH equation as its own item in `equations` (never pack multiple equations into `candidate_equation`), and supply either `substitutions` (e.g., `{"a": "2", "b": "8", "c": "14"}`) or `target_expression` + `proposed_value` (e.g., `target_expression="12*(2*a + 23*d)"`, `proposed_value="900"`).
-   - Equivalence or constant numeric checks: `suggested_check_type="equivalence"` or `"numeric"` with `candidate_expression` and `proposed_value`.
+   - Progression classification (A.P., G.P., A.G.P., H.P., none of these): `suggested_check_type="progression"`, provide `sequence_terms`, any constraining `equations`, any explicitly positive variables in `positive_symbols`, and `proposed_value` set to the classification label (e.g., `"A.P."`, `"G.P."`, `"none of these"`). Never use `multi_equation` parameterization alone to verify a classification answer.
+   - Equivalence or constant numeric checks: `suggested_check_type="equivalence"` or `"numeric"` with `candidate_expression` and `proposed_value`. For series/sum problems, ALWAYS emit a closed-form arithmetic/geometric expression such as `17/2*(3 + 99)` — NEVER emit Python list comprehensions, `sum([...])`, or `range(...)`.
+   - When dividing by symbolic expressions, list explicitly positive variables in `positive_symbols` when stated in the problem.
    - Use standard explicit ASCII math (`*` for multiplication, `^` or `**` for powers, no LaTeX macros).
    - Use `"none"` when deterministic verification is not applicable.
 8. NEVER claim or imply that your answer has been deterministically verified.

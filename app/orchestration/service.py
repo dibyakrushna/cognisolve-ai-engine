@@ -96,6 +96,19 @@ def _build_verification_request(
     if not proposed or not proposed.strip():
         return None
 
+    if check_type == "progression":
+        if len(hints.sequence_terms) < 3:
+            return None
+        return VerificationRequest(
+            check_type="progression",
+            sequence_terms=list(hints.sequence_terms),
+            equations=list(hints.equations),
+            substitutions=dict(hints.substitutions),
+            positive_symbols=list(hints.positive_symbols),
+            proposed_answer=proposed.strip(),
+            request_id=request_id,
+        )
+
     if check_type == "multi_equation":
         eq_list = list(hints.equations)
         if not eq_list and hints.candidate_equation:
@@ -107,6 +120,7 @@ def _build_verification_request(
             equations=eq_list,
             substitutions=dict(hints.substitutions),
             target_expression=hints.target_expression,
+            positive_symbols=list(hints.positive_symbols),
             proposed_answer=proposed.strip(),
             request_id=request_id,
         )
@@ -118,6 +132,8 @@ def _build_verification_request(
             check_type="substitution",
             equation=hints.candidate_equation,
             variable=hints.variable,
+            substitutions=dict(hints.substitutions),
+            positive_symbols=list(hints.positive_symbols),
             proposed_answer=proposed.strip(),
             request_id=request_id,
         )
@@ -127,6 +143,7 @@ def _build_verification_request(
     return VerificationRequest(
         check_type=check_type,
         expression=hints.candidate_expression,
+        positive_symbols=list(hints.positive_symbols),
         proposed_answer=proposed.strip(),
         request_id=request_id,
     )

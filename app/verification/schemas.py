@@ -21,13 +21,14 @@ class VerificationMethod(str, Enum):
     SYMPY_SUBSTITUTION = "sympy_equation_substitution"
     SYMPY_NUMERIC = "sympy_numeric_comparison"
     SYMPY_MULTI_EQUATION = "sympy_multi_equation"
+    SYMPY_PROGRESSION = "sympy_progression"
     NONE = "none"
 
 
 class VerificationRequest(BaseModel):
     """Independent request contract for POST /api/v1/verify."""
 
-    check_type: Literal["equivalence", "substitution", "numeric", "multi_equation"]
+    check_type: Literal["equivalence", "substitution", "numeric", "multi_equation", "progression"]
     expression: str | None = Field(
         default=None, description="Reference expression (for equivalence or numeric checks)."
     )
@@ -37,6 +38,14 @@ class VerificationRequest(BaseModel):
     equations: list[str] = Field(
         default_factory=list,
         description="Structured list of independent equations/constraints (for multi_equation).",
+    )
+    sequence_terms: list[str] = Field(
+        default_factory=list,
+        description="Ordered sequence terms for progression classification checks.",
+    )
+    positive_symbols: list[str] = Field(
+        default_factory=list,
+        description="Symbols explicitly constrained to be strictly positive.",
     )
     substitutions: dict[str, str] = Field(
         default_factory=dict,

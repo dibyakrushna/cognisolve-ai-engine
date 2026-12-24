@@ -46,10 +46,18 @@ class ModelVerificationHints(BaseModel):
         default=None,
         description="Optional expression to evaluate under the equation constraints.",
     )
+    sequence_terms: list[str] = Field(
+        default_factory=list,
+        description="Ordered sequence terms for progression classification checks.",
+    )
+    positive_symbols: list[str] = Field(
+        default_factory=list,
+        description="Symbols explicitly constrained to be strictly positive.",
+    )
     variable: str | None = None
     proposed_value: str | None = None
     suggested_check_type: Literal[
-        "equivalence", "substitution", "numeric", "multi_equation", "none"
+        "equivalence", "substitution", "numeric", "multi_equation", "progression", "none"
     ] = "none"
     notes: str | None = None
 

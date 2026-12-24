@@ -211,6 +211,18 @@ def safe_parse_expression(raw: str) -> tuple[sp.Expr, dict[str, sp.Symbol]]:
     return expr, symbols
 
 
+def _collect_ast_divisors(raw: str) -> list[sp.Expr]:
+    """Extract all division RHS expressions from the unsimplified AST (before SymPy cancellation)."""
+    normalized = _preprocess_caret(raw)
+    tree = ast.parse(normalized, mode="eval")
+    divisors: list[sp.Expr] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            symbols: dict[str, sp.Symbol] = {}
+            divisors.append(_convert_ast_node(node.right, symbols))
+    return divisors
+
+
 def _expressions_equal(left: sp.Expr, right: sp.Expr, tolerance: float) -> tuple[bool | None, str]:
     try:
         diff = sp.simplify(left - right)
@@ -226,9 +238,419 @@ def _expressions_equal(left: sp.Expr, right: sp.Expr, tolerance: float) -> tuple
         return None, f"evaluation_error={type(exc).__name__}"
 
 
+_PROGRESSION_LABELS: dict[str, str] = {
+    "ap": "ap",
+    "a.p": "ap",
+    "a.p.": "ap",
+    "arithmetic progression": "ap",
+    "arithmetic": "ap",
+    "gp": "gp",
+    "g.p": "gp",
+    "g.p.": "gp",
+    "geometric progression": "gp",
+    "geometric": "gp",
+    "agp": "agp",
+    "a.g.p": "agp",
+    "a.g.p.": "agp",
+    "arithmetico-geometric progression": "agp",
+    "hp": "hp",
+    "h.p": "hp",
+    "h.p.": "hp",
+    "harmonic progression": "hp",
+    "harmonic": "hp",
+    "none": "none",
+    "none of these": "none",
+    "none of the above": "none",
+    "neither": "none",
+}
+
+
+def _normalize_progression_label(text: str) -> str | None:
+    cleaned = re.sub(r"\s+", " ", text.strip().lower()).rstrip(".")
+    if cleaned in _PROGRESSION_LABELS:
+        return _PROGRESSION_LABELS[cleaned]
+    if f"{cleaned}." in _PROGRESSION_LABELS:
+        return _PROGRESSION_LABELS[f"{cleaned}."]
+    return None
+
+
+def _is_classification_answer(text: str) -> bool:
+    return _normalize_progression_label(text) is not None
+
+
+def _is_strictly_positive_expr(expr: sp.Expr, positive_syms: set[str]) -> bool:
+    """Conservatively return True only when expr is provably strictly positive."""
+    if expr.is_number:
+        try:
+            val = complex(expr.evalf())
+            return abs(val.imag) <= 1e-12 and val.real > 0
+        except Exception:
+            return False
+    if isinstance(expr, sp.Symbol):
+        return expr.name in positive_syms
+    if isinstance(expr, sp.Mul):
+        return all(_is_strictly_positive_expr(arg, positive_syms) for arg in expr.args)
+    if isinstance(expr, sp.Add):
+        return all(_is_strictly_positive_expr(arg, positive_syms) for arg in expr.args)
+    if isinstance(expr, sp.Pow):
+        base, exp = expr.args
+        return _is_strictly_positive_expr(base, positive_syms) and exp.is_real
+    return False
+
+
+def _is_nonzero_expr(expr: sp.Expr, positive_syms: set[str]) -> bool | None:
+    """Return True if provably nonzero, False if zero, None if conditional/unknown."""
+    simplified = sp.simplify(expr)
+    if simplified == 0:
+        return False
+    if not simplified.free_symbols:
+        return True
+    if _is_strictly_positive_expr(simplified, positive_syms):
+        return True
+    if _is_strictly_positive_expr(-simplified, positive_syms):
+        return True
+    return None
+
+
+def _check_denominators(
+    exprs: list[sp.Expr],
+    positive_syms: set[str],
+    subs: dict[sp.Symbol, sp.Expr] | None = None,
+) -> tuple[bool | None, str, list[str]]:
+    """Inspect rational denominators before cancellation.
+
+    Returns (status, reason_code, denominators) where:
+    - True: all denominators are provably nonzero.
+    - False: at least one denominator evaluates to zero.
+    - None: at least one symbolic denominator is only conditionally nonzero.
+    """
+    conditional: list[str] = []
+    for expr in exprs:
+        try:
+            _, denom = sp.fraction(sp.together(expr))
+        except Exception:
+            return None, "denominator_check_failed", []
+        if denom == 1:
+            continue
+        checked_denom = sp.simplify(denom.subs(subs)) if subs else sp.simplify(denom)
+        nz = _is_nonzero_expr(checked_denom, positive_syms)
+        if nz is False:
+            return False, "zero_denominator", [str(checked_denom)]
+        if nz is None:
+            conditional.append(str(checked_denom))
+    if conditional:
+        return None, "conditional_nonzero_denominator", conditional
+    return True, "ok", []
+
+
+def _verify_progression(request: VerificationRequest) -> VerificationResult:
+    """Verify A.P., G.P., H.P., or 'none of these' progression claims deterministically."""
+    req_id = request.request_id
+    if len(request.sequence_terms) < 3:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason="Progression verification requires at least 3 sequence terms.",
+            proposed_answer=request.proposed_answer,
+        )
+
+    claimed = _normalize_progression_label(request.proposed_answer)
+    if claimed is None:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason=(
+                f"Unrecognized progression classification '{request.proposed_answer}'."
+            ),
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+        )
+
+    pos_syms = {s.strip() for s in request.positive_symbols if _is_allowed_symbol(s.strip())}
+    parsed_terms: list[sp.Expr] = []
+    parsed_eqs: list[sp.Eq] = []
+    all_symbols: dict[str, sp.Symbol] = {}
+    subs_map: dict[sp.Symbol, sp.Expr] = {}
+    try:
+        for raw_term in request.sequence_terms:
+            term_expr, t_syms = safe_parse_expression(raw_term)
+            parsed_terms.append(term_expr)
+            all_symbols.update(t_syms)
+
+        for eq_str in request.equations:
+            parts = eq_str.split("=")
+            if len(parts) != 2:
+                raise UnsafeExpressionError(
+                    f"Each constraint equation must contain exactly one '=' sign: '{eq_str}'."
+                )
+            lhs, lhs_syms = safe_parse_expression(parts[0])
+            rhs, rhs_syms = safe_parse_expression(parts[1])
+            all_symbols.update(lhs_syms)
+            all_symbols.update(rhs_syms)
+            parsed_eqs.append(sp.Eq(lhs, rhs))
+
+        for var_name, raw_val in request.substitutions.items():
+            if not _is_allowed_symbol(var_name):
+                raise UnsafeExpressionError(f"Variable '{var_name}' is not allowed.")
+            val_expr, _ = safe_parse_expression(raw_val)
+            subs_map[sp.Symbol(var_name)] = val_expr
+    except UnsafeExpressionError as exc:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason=str(exc),
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+        )
+
+    # Check denominators BEFORE applying constraints or simplifying terms.
+    denom_ok, denom_reason, bad_denoms = _check_denominators(
+        parsed_terms, pos_syms, subs_map or None
+    )
+    if denom_ok is False:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason=f"Zero denominator detected in sequence term(s): {', '.join(bad_denoms)}.",
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+            details={"reason_code": denom_reason, "denominators": bad_denoms},
+        )
+    if denom_ok is None:
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason=(
+                "Cannot establish nonzero denominator(s) for sequence terms: "
+                f"{', '.join(bad_denoms)}. Provide explicit positivity assumptions."
+            ),
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+            details={"reason_code": denom_reason, "denominators": bad_denoms, "conditional": True},
+        )
+
+    # Apply explicit symbol substitutions or solve constraining equations.
+    constraint_subs: dict[sp.Symbol, sp.Expr] = dict(subs_map)
+    if parsed_eqs:
+        eq_check_vars = list(all_symbols.values())
+        if constraint_subs:
+            for eq_str, eq_obj in zip(request.equations, parsed_eqs, strict=True):
+                eq_ok, eq_detail = _expressions_equal(
+                    eq_obj.lhs.subs(constraint_subs),
+                    eq_obj.rhs.subs(constraint_subs),
+                    request.tolerance,
+                )
+                if eq_ok is not True:
+                    return VerificationResult(
+                        request_id=req_id,
+                        status=(
+                            VerificationStatus.INCORRECT
+                            if eq_ok is False
+                            else VerificationStatus.UNVERIFIABLE
+                        ),
+                        method=VerificationMethod.SYMPY_PROGRESSION,
+                        reason=f"Constraint equation '{eq_str}' is not satisfied.",
+                        expression=", ".join(request.sequence_terms),
+                        proposed_answer=request.proposed_answer,
+                        details={"comparison": eq_detail},
+                    )
+        else:
+            try:
+                solutions = sp.solve(parsed_eqs, eq_check_vars, dict=True)
+            except Exception as exc:
+                return VerificationResult(
+                    request_id=req_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.SYMPY_PROGRESSION,
+                    reason=f"Could not solve constraint equations ({type(exc).__name__}).",
+                    expression=", ".join(request.sequence_terms),
+                    proposed_answer=request.proposed_answer,
+                )
+            if not solutions:
+                return VerificationResult(
+                    request_id=req_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.SYMPY_PROGRESSION,
+                    reason="No symbolic solution found for constraint equations.",
+                    expression=", ".join(request.sequence_terms),
+                    proposed_answer=request.proposed_answer,
+                )
+            constraint_subs = solutions[0]
+
+    # Re-check denominators after applying constraint substitutions.
+    if constraint_subs:
+        post_ok, post_reason, post_bad = _check_denominators(
+            parsed_terms, pos_syms, constraint_subs
+        )
+        if post_ok is False:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_PROGRESSION,
+                reason=f"Zero denominator detected after applying constraints: {', '.join(post_bad)}.",
+                expression=", ".join(request.sequence_terms),
+                proposed_answer=request.proposed_answer,
+                details={"reason_code": post_reason, "denominators": post_bad},
+            )
+
+    eval_terms = [sp.simplify(t.subs(constraint_subs)) if constraint_subs else sp.simplify(t) for t in parsed_terms]
+
+    # 1. Check Arithmetic Progression (A.P.): equal consecutive differences.
+    diffs = [sp.simplify(eval_terms[i + 1] - eval_terms[i]) for i in range(len(eval_terms) - 1)]
+    is_ap = all(sp.simplify(d - diffs[0]) == 0 for d in diffs[1:])
+
+    # 2. Check Geometric Progression (G.P.): equal consecutive ratios (terms provably nonzero).
+    # Check nonzeroness against the original terms (e.g., 1/(a*b*c) with a,b,c,d > 0) before
+    # linear substitutions introduce minus signs like (2*c - d) that obscure positivity.
+    all_terms_nonzero = all(
+        _is_nonzero_expr(orig_t, pos_syms) is True or _is_nonzero_expr(eval_t, pos_syms) is True
+        for orig_t, eval_t in zip(parsed_terms, eval_terms, strict=True)
+    )
+    ratios: list[sp.Expr] = []
+    is_gp: bool | None = None
+    if all_terms_nonzero:
+        ratios = [sp.simplify(eval_terms[i + 1] / eval_terms[i]) for i in range(len(eval_terms) - 1)]
+        is_gp = all(sp.simplify(r - ratios[0]) == 0 for r in ratios[1:])
+
+    # 3. Check Harmonic Progression (H.P.): reciprocals form A.P. (terms provably nonzero).
+    is_hp: bool | None = None
+    if all_terms_nonzero:
+        recip = [sp.simplify(1 / t) for t in eval_terms]
+        recip_diffs = [sp.simplify(recip[i + 1] - recip[i]) for i in range(len(recip) - 1)]
+        is_hp = all(sp.simplify(d - recip_diffs[0]) == 0 for d in recip_diffs[1:])
+
+    details: dict[str, Any] = {
+        "terms": [str(t) for t in eval_terms],
+        "differences": [str(d) for d in diffs],
+        "ratios": [str(r) for r in ratios] if ratios else None,
+        "is_ap": is_ap,
+        "is_gp": is_gp,
+        "is_hp": is_hp,
+        "claimed_classification": claimed,
+        "positive_symbols": sorted(pos_syms),
+    }
+
+    if claimed == "ap":
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.VERIFIED if is_ap else VerificationStatus.INCORRECT,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason=(
+                "Consecutive differences are equal; sequence is an A.P."
+                if is_ap
+                else "Consecutive differences are NOT equal; sequence is not an A.P."
+            ),
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+            details=details,
+        )
+
+    if claimed == "gp":
+        if is_gp is None:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_PROGRESSION,
+                reason="Cannot verify G.P. because nonzero terms cannot be guaranteed.",
+                expression=", ".join(request.sequence_terms),
+                proposed_answer=request.proposed_answer,
+                details=details,
+            )
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.VERIFIED if is_gp else VerificationStatus.INCORRECT,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason=(
+                "Consecutive ratios are equal; sequence is a G.P."
+                if is_gp
+                else "Consecutive ratios are NOT equal; sequence is not a G.P."
+            ),
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+            details=details,
+        )
+
+    if claimed == "hp":
+        if is_hp is None:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_PROGRESSION,
+                reason="Cannot verify H.P. because nonzero terms cannot be guaranteed.",
+                expression=", ".join(request.sequence_terms),
+                proposed_answer=request.proposed_answer,
+                details=details,
+            )
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.VERIFIED if is_hp else VerificationStatus.INCORRECT,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason=(
+                "Reciprocals have equal consecutive differences; sequence is an H.P."
+                if is_hp
+                else "Reciprocals do NOT form an A.P.; sequence is not an H.P."
+            ),
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+            details=details,
+        )
+
+    if claimed == "none":
+        if is_ap or is_gp is True or is_hp is True:
+            matched = "A.P." if is_ap else ("G.P." if is_gp is True else "H.P.")
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.INCORRECT,
+                method=VerificationMethod.SYMPY_PROGRESSION,
+                reason=(
+                    f"Claim '{request.proposed_answer}' is FALSE; sequence is a valid {matched}."
+                ),
+                expression=", ".join(request.sequence_terms),
+                proposed_answer=request.proposed_answer,
+                details=details,
+            )
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_PROGRESSION,
+            reason="Cannot exhaustively verify 'none of these' without checking all alternative classifications.",
+            expression=", ".join(request.sequence_terms),
+            proposed_answer=request.proposed_answer,
+            details=details,
+        )
+
+    return VerificationResult(
+        request_id=req_id,
+        status=VerificationStatus.UNVERIFIABLE,
+        method=VerificationMethod.SYMPY_PROGRESSION,
+        reason=f"Progression classification '{claimed}' is not deterministically supported.",
+        expression=", ".join(request.sequence_terms),
+        proposed_answer=request.proposed_answer,
+        details=details,
+    )
+
+
 def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
     """Verify multiple independent equations with optional substitutions or target check."""
     req_id = request.request_id
+    if not request.target_expression and _is_classification_answer(request.proposed_answer):
+        return VerificationResult(
+            request_id=req_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.SYMPY_MULTI_EQUATION,
+            reason=(
+                "Supporting equations alone cannot verify a categorical/classification answer "
+                f"('{request.proposed_answer}'). Use check_type='progression' to verify the "
+                "actual mathematical property."
+            ),
+            expression="; ".join(request.equations) if request.equations else request.equation,
+            proposed_answer=request.proposed_answer,
+        )
     raw_equations = list(request.equations)
     if not raw_equations and request.equation:
         raw_equations = [part.strip() for part in request.equation.split(";") if part.strip()]
@@ -652,6 +1074,9 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
     """Independently verify a supported mathematical claim using SymPy."""
     req_id = request.request_id
 
+    if request.check_type == "progression":
+        return _verify_progression(request)
+
     if request.check_type == "multi_equation":
         return _verify_multi_equation(request)
 
@@ -675,6 +1100,64 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
                 reason=str(exc),
                 expression=request.expression,
                 proposed_answer=request.proposed_answer,
+            )
+
+        # Q19: Guard against silently cancelling potentially zero symbolic denominators.
+        # Inspect unsimplified AST division operands BEFORE SymPy simplifies F/F away.
+        pos_syms = {s.strip() for s in request.positive_symbols if _is_allowed_symbol(s.strip())}
+        raw_divisors: list[sp.Expr] = []
+        for raw_expr in (request.expression, request.proposed_answer):
+            raw_divisors.extend(_collect_ast_divisors(raw_expr))
+        denom_ok, denom_reason, bad_denoms = _check_denominators(
+            [ref_expr, prop_expr], pos_syms
+        )
+        if denom_ok is True and raw_divisors:
+            conditional_divs: list[str] = []
+            for div_expr in raw_divisors:
+                nz = _is_nonzero_expr(div_expr, pos_syms)
+                if nz is False:
+                    denom_ok = False
+                    denom_reason = "zero_denominator"
+                    bad_denoms = [str(sp.simplify(div_expr))]
+                    break
+                if nz is None:
+                    conditional_divs.append(str(sp.simplify(div_expr)))
+            if denom_ok is True and conditional_divs:
+                denom_ok = None
+                denom_reason = "conditional_nonzero_denominator"
+                bad_denoms = conditional_divs
+        if denom_ok is False:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_EQUIVALENCE,
+                reason=f"Zero denominator detected: {', '.join(bad_denoms)}.",
+                expression=request.expression,
+                proposed_answer=request.proposed_answer,
+                details={"reason_code": denom_reason, "denominators": bad_denoms},
+            )
+        if denom_ok is None:
+            cond_equal, cond_detail = _expressions_equal(ref_expr, prop_expr, request.tolerance)
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_EQUIVALENCE,
+                reason=(
+                    "Equivalence holds only conditionally when denominator(s) are nonzero: "
+                    f"{', '.join(bad_denoms)}."
+                    if cond_equal is True
+                    else "Cannot establish nonzero denominator(s) for equivalence check: "
+                    f"{', '.join(bad_denoms)}."
+                ),
+                expression=request.expression,
+                proposed_answer=request.proposed_answer,
+                details={
+                    "reason_code": denom_reason,
+                    "denominators": bad_denoms,
+                    "conditional": True,
+                    "conditional_match": cond_equal,
+                    "comparison": cond_detail,
+                },
             )
 
         equal, detail = _expressions_equal(ref_expr, prop_expr, request.tolerance)
@@ -735,8 +1218,14 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
             rhs, _ = safe_parse_expression(parts[1])
             val, _ = safe_parse_expression(request.proposed_answer)
             var_sym = sp.Symbol(request.variable)
-            lhs_sub = lhs.subs(var_sym, val)
-            rhs_sub = rhs.subs(var_sym, val)
+            subs_map: dict[sp.Symbol, sp.Expr] = {var_sym: val}
+            for k, raw_v in request.substitutions.items():
+                if not _is_allowed_symbol(k):
+                    raise UnsafeExpressionError(f"Substitution variable '{k}' is not allowed.")
+                k_val, _ = safe_parse_expression(raw_v)
+                subs_map[sp.Symbol(k)] = k_val
+            lhs_sub = lhs.subs(subs_map)
+            rhs_sub = rhs.subs(subs_map)
         except UnsafeExpressionError as exc:
             return VerificationResult(
                 request_id=req_id,
@@ -745,6 +1234,26 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
                 reason=str(exc),
                 expression=request.equation,
                 proposed_answer=request.proposed_answer,
+            )
+
+        # Q14: Never treat unresolved symbols as proof of an incorrect answer.
+        unresolved = sorted(sym.name for sym in (lhs_sub.free_symbols | rhs_sub.free_symbols))
+        if unresolved:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_SUBSTITUTION,
+                reason=(
+                    "Unresolved symbol(s) remain after substitution: "
+                    f"{', '.join(unresolved)}. Provide all required substitutions."
+                ),
+                expression=request.equation,
+                proposed_answer=request.proposed_answer,
+                details={
+                    "variable": request.variable,
+                    "unresolved_symbols": unresolved,
+                    "applied_substitutions": {k: str(v) for k, v in request.substitutions.items()},
+                },
             )
 
         equal, detail = _expressions_equal(lhs_sub, rhs_sub, request.tolerance)
@@ -769,7 +1278,11 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
             ),
             expression=request.equation,
             proposed_answer=request.proposed_answer,
-            details={"comparison": detail, "variable": request.variable},
+            details={
+                "comparison": detail,
+                "variable": request.variable,
+                "applied_substitutions": {k: str(v) for k, v in request.substitutions.items()},
+            },
         )
 
     # Numeric constant comparison
