@@ -6,8 +6,8 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
-from app.core.exceptions import AppError
-from app.core.logging import get_logger
+from app.core.exceptions import AppError, ProviderTimeoutError
+from app.core.logging import get_logger, sanitize_mapping
 from app.extraction.schemas import ExtractionResponse
 from app.extraction.service import ExtractionService
 from app.governance.audit import AuditExporter
@@ -174,6 +174,8 @@ class SolveOrchestrationService:
         name: str,
         stages: list[StageTelemetry],
         governance_decision: str | None,
+        error_code: str | None = None,
+        timeout_occurred: bool = False,
     ) -> None:
         if self._langfuse_hook is None or not self._langfuse_hook.is_enabled():
             return
@@ -214,21 +216,94 @@ class SolveOrchestrationService:
                 ),
             )
 
+        meta: dict[str, Any] = {
+            "governance_decision": governance_decision,
+            "usage_by_stage": usage_by_stage,
+        }
+        if error_code is not None:
+            meta["error_code"] = error_code
+        if timeout_occurred:
+            meta["timeout_occurred"] = True
+
         try:
             await self._langfuse_hook.record_span(
                 context=context,
                 name=name,
                 usage=token_usage,
-                metadata={
-                    "governance_decision": governance_decision,
-                    "usage_by_stage": usage_by_stage,
-                },
+                metadata=meta,
             )
         except Exception as exc:
             logger.warning(
                 "Langfuse span hook failed; continuing request",
                 extra={"span_name": name, "error_type": type(exc).__name__},
             )
+
+    @staticmethod
+    def _classify_failure(exc: BaseException) -> tuple[str, bool]:
+        """Classify an exception using existing error codes and exact timeout checks."""
+        if isinstance(exc, ProviderTimeoutError):
+            return exc.error_code, True
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            return "PROVIDER_TIMEOUT", True
+        if isinstance(exc, AppError):
+            return exc.error_code, exc.error_code == "PROVIDER_TIMEOUT"
+        return "INTERNAL_ERROR", False
+
+    async def _record_failure_telemetry(
+        self,
+        *,
+        trace_ctx: TraceContext,
+        pipeline_start: float,
+        stages: list[StageTelemetry],
+        failed_stage: str,
+        stage_start: float | None,
+        error_code: str,
+        timeout_occurred: bool,
+    ) -> PipelineTelemetry:
+        """Record sanitized failure telemetry once without masking the original error."""
+        stage_provider = (
+            "gemini"
+            if failed_stage == "extraction"
+            else ("openai" if failed_stage == "reasoning" else None)
+        )
+        failed_latency = (
+            round((perf_counter() - stage_start) * 1000.0, 2) if stage_start is not None else None
+        )
+        if not any(s.stage == failed_stage and s.error_code is not None for s in stages):
+            stages.append(
+                StageTelemetry(
+                    stage=failed_stage,
+                    provider=stage_provider,
+                    latency_ms=failed_latency,
+                    error_code=error_code,
+                    timeout_occurred=timeout_occurred,
+                )
+            )
+        telemetry = PipelineTelemetry(
+            request_id=trace_ctx.correlation_id,
+            correlation_id=trace_ctx.correlation_id,
+            trace_id=trace_ctx.trace_id,
+            total_latency_ms=round((perf_counter() - pipeline_start) * 1000.0, 2),
+            stages=stages,
+            error_code=error_code,
+            timeout_occurred=timeout_occurred,
+        )
+        try:
+            logger.warning(
+                "Solve pipeline failure telemetry recorded",
+                extra={"telemetry": sanitize_mapping(telemetry.model_dump(mode="json"))},
+            )
+        except Exception:
+            pass
+        await self._emit_langfuse_span(
+            context=trace_ctx,
+            name="solve_failed",
+            stages=stages,
+            governance_decision=None,
+            error_code=error_code,
+            timeout_occurred=timeout_occurred,
+        )
+        return telemetry
 
     async def _run_governance(
         self,
@@ -311,6 +386,7 @@ class SolveOrchestrationService:
 
         with trace_scope(trace_ctx):
             pipeline_start = perf_counter()
+            stage_start: float | None = None
             stages: list[StageTelemetry] = []
             yield _next_event(SolveEventName.STARTED, {"stage": "started"})
 
@@ -321,6 +397,7 @@ class SolveOrchestrationService:
                 current_stage = "extraction"
                 yield _next_event(SolveEventName.EXTRACTION_STARTED, {"stage": "extraction"})
                 ext_t0 = perf_counter()
+                stage_start = ext_t0
                 extraction = await self._extraction_service.extract(
                     image_bytes=image_bytes,
                     request_id=req_id,
@@ -415,6 +492,7 @@ class SolveOrchestrationService:
                 current_stage = "reasoning"
                 yield _next_event(SolveEventName.REASONING_STARTED, {"stage": "reasoning"})
                 reas_t0 = perf_counter()
+                stage_start = reas_t0
                 reasoning = await self._reasoning_service.solve(
                     extraction=extraction.extraction,
                     request_id=req_id,
@@ -453,6 +531,7 @@ class SolveOrchestrationService:
                 yield _next_event(SolveEventName.VERIFICATION_STARTED, {"stage": "verification"})
 
                 ver_t0 = perf_counter()
+                stage_start = ver_t0
                 check_type = reasoning.reasoning.verification_metadata.suggested_check_type
                 verify_applicable = check_type != "none"
                 verify_req = _build_verification_request(reasoning, req_id)
@@ -586,14 +665,15 @@ class SolveOrchestrationService:
                 if raise_on_error:
                     raise
             except AppError as exc:
-                logger.warning(
-                    "Solve pipeline failed with application error",
-                    extra={
-                        "request_id": req_id,
-                        "stage": current_stage,
-                        "error_code": exc.error_code,
-                        "status_code": exc.status_code,
-                    },
+                error_code, timeout_occurred = self._classify_failure(exc)
+                await self._record_failure_telemetry(
+                    trace_ctx=trace_ctx,
+                    pipeline_start=pipeline_start,
+                    stages=stages,
+                    failed_stage=current_stage,
+                    stage_start=stage_start,
+                    error_code=error_code,
+                    timeout_occurred=timeout_occurred,
                 )
                 if raise_on_error:
                     raise
@@ -602,12 +682,22 @@ class SolveOrchestrationService:
                         SolveEventName.ERROR,
                         {
                             "stage": current_stage,
-                            "error_code": exc.error_code,
+                            "error_code": error_code,
                             "message": exc.message,
                             "status_code": exc.status_code,
                         },
                     )
-            except Exception:
+            except Exception as exc:
+                error_code, timeout_occurred = self._classify_failure(exc)
+                await self._record_failure_telemetry(
+                    trace_ctx=trace_ctx,
+                    pipeline_start=pipeline_start,
+                    stages=stages,
+                    failed_stage=current_stage,
+                    stage_start=stage_start,
+                    error_code=error_code,
+                    timeout_occurred=timeout_occurred,
+                )
                 logger.exception(
                     "Unexpected solve pipeline error",
                     extra={"request_id": req_id, "stage": current_stage},
@@ -619,7 +709,7 @@ class SolveOrchestrationService:
                         SolveEventName.ERROR,
                         {
                             "stage": current_stage,
-                            "error_code": "INTERNAL_ERROR",
+                            "error_code": error_code,
                             "message": "An unexpected error occurred during solving.",
                             "status_code": 500,
                         },
