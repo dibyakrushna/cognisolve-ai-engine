@@ -29,8 +29,11 @@ class ProviderResponse(BaseModel):
     provider_name: str
     model: str
     content: str
-    input_tokens: int = Field(default=0, ge=0)
-    output_tokens: int = Field(default=0, ge=0)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+    retry_count: int = Field(default=0, ge=0)
+    latency_ms: float | None = Field(default=None, ge=0.0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

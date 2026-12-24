@@ -6,10 +6,12 @@ from fastapi import Depends, Request
 
 from app.core.config import Settings, get_settings
 from app.evaluation.config import EvaluationConfig
+from app.extraction.image_processor import ImageProcessingConfig
+from app.extraction.service import ExtractionService
 from app.governance.config import PolicyConfig, QualityGateConfig
 from app.governance.interfaces import ConfiguredQualityGate, QualityGate
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
-from app.providers.gemini import GeminiProvider
+from app.providers.gemini import GeminiProvider, GoogleGenAIGeminiProvider
 from app.providers.openai import OpenAIProvider
 
 
@@ -55,11 +57,48 @@ def provide_langfuse_hook() -> LangfuseTracingHook:
     return NoOpLangfuseHook()
 
 
-def provide_gemini_provider() -> GeminiProvider | None:
-    """DI slot for future concrete GeminiProvider adapter (Phase 2+)."""
-    return None
+def provide_gemini_provider(settings: SettingsDep) -> GeminiProvider | None:
+    """Provide configured GoogleGenAIGeminiProvider when GEMINI_API_KEY is set."""
+    if not settings.has_gemini_key:
+        return None
+    assert settings.gemini_api_key is not None
+    return GoogleGenAIGeminiProvider(
+        api_key=settings.gemini_api_key.get_secret_value(),
+        model=settings.gemini_model,
+        timeout_seconds=settings.gemini_timeout_seconds,
+        max_retries=settings.gemini_max_retries,
+        retry_base_delay_seconds=settings.gemini_retry_base_delay_seconds,
+        temperature=settings.gemini_temperature,
+    )
+
+
+def provide_image_processing_config(settings: SettingsDep) -> ImageProcessingConfig:
+    """Build ImageProcessingConfig from application Settings."""
+    return ImageProcessingConfig(
+        max_upload_bytes=settings.extraction_max_upload_bytes,
+        max_width=settings.extraction_max_image_width,
+        max_height=settings.extraction_max_image_height,
+        min_dimension=settings.extraction_min_image_dimension,
+        resize_max_dimension=settings.extraction_resize_max_dimension,
+        enable_auto_resize=settings.extraction_enable_auto_resize,
+    )
+
+
+def provide_extraction_service(
+    settings: SettingsDep,
+    gemini_provider: Annotated[GeminiProvider | None, Depends(provide_gemini_provider)],
+    image_config: Annotated[ImageProcessingConfig, Depends(provide_image_processing_config)],
+) -> ExtractionService:
+    """Provide the shared ExtractionService for REST and SSE extraction routes."""
+    return ExtractionService(
+        provider=gemini_provider,
+        model_name=settings.gemini_model,
+        image_config=image_config,
+        prompt_version=settings.extraction_prompt_version,
+        enable_conditional_reextraction=settings.extraction_enable_conditional_reextraction,
+    )
 
 
 def provide_openai_provider() -> OpenAIProvider | None:
-    """DI slot for future concrete OpenAIProvider adapter (Phase 2+)."""
+    """DI slot for future concrete OpenAIProvider adapter (Phase 3+)."""
     return None

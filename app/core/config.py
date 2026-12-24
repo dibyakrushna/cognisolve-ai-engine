@@ -33,11 +33,25 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = Field(default=30.0, gt=0)
     correlation_id_header: str = Field(default="X-Correlation-ID", min_length=1)
 
-    # Provider placeholders (optional in Phase 1; never hardcoded)
+    # Provider configuration (optional for startup; never hardcoded)
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.5-pro"
+    gemini_timeout_seconds: float = Field(default=30.0, gt=0)
+    gemini_max_retries: int = Field(default=2, ge=0, le=5)
+    gemini_retry_base_delay_seconds: float = Field(default=0.5, gt=0)
+    gemini_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-4.1"
+
+    # Extraction / image processing defaults (Phase 2)
+    extraction_max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    extraction_max_image_width: int = Field(default=4096, ge=64)
+    extraction_max_image_height: int = Field(default=4096, ge=64)
+    extraction_min_image_dimension: int = Field(default=32, ge=1)
+    extraction_resize_max_dimension: int = Field(default=2048, ge=256)
+    extraction_enable_auto_resize: bool = True
+    extraction_enable_conditional_reextraction: bool = False
+    extraction_prompt_version: str = "1.0.0"
 
     # Evaluation defaults
     evaluation_enabled: bool = False

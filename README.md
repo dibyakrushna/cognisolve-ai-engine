@@ -6,26 +6,27 @@ Modular, stateless multimodal AI engine for extracting, solving, verifying, eval
 
 ## Status: Completed vs Planned
 
-### Completed (Phase 1 Foundation & Repo Docs)
+### Completed (Phase 1 Foundation & Phase 2 Gemini Extraction)
 
 - Project conventions and documentation: [AGENTS.md](AGENTS.md), [GEMINI.md](GEMINI.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and [`docs/`](docs/architecture.md).
 - FastAPI foundation with lifespan support, correlation ID middleware (`X-Correlation-ID`), `GET /health`, and `GET /ready`.
 - Centralized environment configuration (`pydantic-settings`) and `.env.example`.
 - Structured JSON/text logging with automatic redaction of API keys, tokens, secrets, and image/base64 payloads.
 - Canonical error response schemas and exception handlers.
-- Abstract async provider interfaces for Gemini and OpenAI (no vendor SDKs imported).
-- Foundational Pydantic contracts and interfaces for `app/evaluation`, `app/governance`, and `app/observability`.
-- `Dockerfile`, `.dockerignore`, and initial `pytest` suite (24 unit tests passing).
+- Isolated Google Gemini multimodal provider (`app/providers/gemini.py`) using the official `google-genai` SDK with async calls, timeouts, bounded retries for transient errors, and nullable provider-reported token usage.
+- Image validation & preprocessing (`app/extraction/image_processor.py`) for PNG, JPEG, and WebP (magic-byte check, size/dimension bounds, safe decoding, aspect-ratio-preserving auto-resize).
+- Versioned extraction prompt (`EXTRACTION_PROMPT_VERSION = "1.0.0"`), structured Pydantic v2 schemas, deterministic validation (`app/extraction/validator.py`), and shared `ExtractionService`.
+- Extraction endpoints: `POST /api/v1/extraction` and `POST /api/v1/extraction/stream` (SSE).
+- Foundational contracts for `app/evaluation`, `app/governance`, and `app/observability`.
+- `Dockerfile`, `.dockerignore`, unit/API/stream test suites, and optional live Gemini integration test.
 
 ### Planned (Not Yet Implemented)
 
-- Concrete Google Gemini multimodal extraction (`app/extraction`).
 - Concrete OpenAI reasoning and solving (`app/reasoning`).
 - Deterministic SymPy and answer verification (`app/verification`).
-- End-to-end orchestration pipeline and SSE progressive streaming (`app/orchestration`).
+- Full end-to-end orchestration pipeline (`app/orchestration`).
 - Offline/runtime evaluation harness, ground-truth datasets, and DeepEval integration.
-- Production governance policies and audit exporters.
-- Live Langfuse tracing and cost tracking exporters.
+- Production governance policies and live Langfuse tracing exporters.
 - Future Spring Boot backend integration.
 
 ## Documentation
@@ -67,8 +68,33 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ### Test
 
 ```powershell
+# Standard unit/API/SSE tests (no credentials required)
 pytest -v
+
+# Optional live Gemini integration test
+$env:GEMINI_API_KEY="your-gemini-api-key"
+$env:RUN_GEMINI_INTEGRATION="true"
+pytest -m integration -v
 ```
+
+### Phase 2 Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | empty | Required for live extraction calls |
+| `GEMINI_MODEL` | `gemini-2.5-pro` | Configurable Gemini model identifier |
+| `GEMINI_TIMEOUT_SECONDS` | `30.0` | Per-attempt request timeout |
+| `GEMINI_MAX_RETRIES` | `2` | Bounded retries for transient failures only |
+| `GEMINI_RETRY_BASE_DELAY_SECONDS` | `0.5` | Exponential backoff base delay |
+| `GEMINI_TEMPERATURE` | `0.0` | Sampling temperature |
+| `EXTRACTION_MAX_UPLOAD_BYTES` | `10485760` | Maximum image upload size (10 MB) |
+| `EXTRACTION_MAX_IMAGE_WIDTH` | `4096` | Maximum image width (px) |
+| `EXTRACTION_MAX_IMAGE_HEIGHT` | `4096` | Maximum image height (px) |
+| `EXTRACTION_MIN_IMAGE_DIMENSION` | `32` | Minimum width/height (px) |
+| `EXTRACTION_RESIZE_MAX_DIMENSION` | `2048` | Target max side when auto-resizing |
+| `EXTRACTION_ENABLE_AUTO_RESIZE` | `true` | Aspect-ratio-preserving downscale toggle |
+| `EXTRACTION_ENABLE_CONDITIONAL_REEXTRACTION` | `false` | Optional second attempt on invalid output (off by default) |
+| `EXTRACTION_PROMPT_VERSION` | `1.0.0` | Versioned extraction prompt selector |
 
 ### Docker
 

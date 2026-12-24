@@ -75,6 +75,76 @@ class ValidationAppError(AppError):
         )
 
 
+class ImageValidationError(AppError):
+    """Raised when an uploaded image fails signature, size, format, or decoding checks."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "INVALID_IMAGE",
+        status_code: int = status.HTTP_400_BAD_REQUEST,
+        details: list[ErrorDetail] | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            error_code=error_code,
+            status_code=status_code,
+            details=details,
+        )
+
+
+class ProviderTimeoutError(AppError):
+    """Raised when an external AI provider call exceeds its configured timeout."""
+
+    def __init__(self, provider_name: str, timeout_seconds: float) -> None:
+        super().__init__(
+            f"Provider '{provider_name}' timed out after {timeout_seconds:.1f}s.",
+            error_code="PROVIDER_TIMEOUT",
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+        )
+
+
+class ProviderAuthError(AppError):
+    """Raised when provider authentication/authorization fails (never retried)."""
+
+    def __init__(self, provider_name: str, message: str | None = None) -> None:
+        super().__init__(
+            message or f"Authentication failed for provider '{provider_name}'.",
+            error_code="PROVIDER_AUTH_ERROR",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+
+
+class ProviderResponseError(AppError):
+    """Raised when a provider returns malformed, empty, or schema-invalid output."""
+
+    def __init__(self, provider_name: str, message: str) -> None:
+        super().__init__(
+            message,
+            error_code="PROVIDER_INVALID_RESPONSE",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+
+
+class ProviderExecutionError(AppError):
+    """Raised when a provider call fails after bounded retries or on permanent error."""
+
+    def __init__(
+        self,
+        provider_name: str,
+        message: str,
+        *,
+        error_code: str = "PROVIDER_ERROR",
+        status_code: int = status.HTTP_502_BAD_GATEWAY,
+    ) -> None:
+        super().__init__(
+            message,
+            error_code=error_code,
+            status_code=status_code,
+        )
+
+
 def _current_correlation_id(request: Request) -> str | None:
     return getattr(request.state, "correlation_id", None) or correlation_id_var.get()
 

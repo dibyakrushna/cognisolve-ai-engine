@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
 
-from app.api.routes import health_router
+from app.api.routes import extraction_router, health_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
@@ -73,6 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(health_router)
+    app.include_router(extraction_router)
 
     return app
 

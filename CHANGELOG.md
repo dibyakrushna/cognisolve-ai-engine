@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Phase 2 — Gemini Multimodal Extraction Engine:**
+  - `GoogleGenAIGeminiProvider` using official `google-genai` SDK with async calls, timeouts, bounded transient retries, and nullable token usage metadata (`app/providers/gemini.py`).
+  - Image signature validation, safe Pillow decoding, dimension bounds, and aspect-ratio-preserving auto-resizing for PNG/JPEG/WebP (`app/extraction/image_processor.py`).
+  - Versioned extraction prompt (`EXTRACTION_PROMPT_VERSION = "1.0.0"`) with untrusted-image prompt-injection defense (`app/extraction/prompts.py`).
+  - Structured extraction schemas and deterministic validator (`app/extraction/schemas.py`, `app/extraction/validator.py`).
+  - Shared `ExtractionService` with optional conditional re-extraction (disabled by default).
+  - Typed SSE streaming schemas (`app/schemas/streaming.py`) and endpoints `POST /api/v1/extraction` & `POST /api/v1/extraction/stream`.
+  - Unit, API, SSE streaming, and optional live Gemini integration tests.
+  - Updated `README.md`, `docs/streaming-protocol.md`, `docs/api-contracts.md`, and `.env.example`.
 - Repository documentation suite:
   - `CONTRIBUTING.md`, `CHANGELOG.md`
   - `docs/architecture.md`

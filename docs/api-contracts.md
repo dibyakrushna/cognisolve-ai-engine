@@ -2,57 +2,43 @@
 
 All HTTP contracts use Pydantic v2 schemas and propagate the `X-Correlation-ID` header (configurable via `CORRELATION_ID_HEADER`).
 
-## Implemented Endpoints (Phase 1)
+## Implemented Endpoints
 
 ### `GET /health`
-
 Liveness probe. Does not contact external providers.
 
-**Response `200 OK`:**
-```json
-{
-  "status": "ok",
-  "service": "cognisolve-ai-engine",
-  "version": "0.1.0",
-  "environment": "development"
-}
-```
-
 ### `GET /ready`
+Readiness probe reporting configuration and optional provider/Langfuse status.
 
-Readiness probe reporting configuration and optional integration statuses. Provider and Langfuse credentials are optional in Phase 1.
+### `POST /api/v1/extraction` (Phase 2)
+Multipart image upload (`file`: PNG, JPEG, or WebP).
 
-**Response `200 OK`:**
-```json
-{
-  "status": "ready",
-  "service": "cognisolve-ai-engine",
-  "version": "0.1.0",
-  "checks": [
-    {"name": "configuration", "status": "ready", "detail": "Settings loaded and validated."},
-    {"name": "gemini_provider", "status": "not_configured", "detail": "Optional in Phase 1; GEMINI_API_KEY not set."},
-    {"name": "openai_provider", "status": "not_configured", "detail": "Optional in Phase 1; OPENAI_API_KEY not set."},
-    {"name": "langfuse", "status": "disabled", "detail": "Optional in Phase 1; not required for startup."}
-  ]
-}
-```
+- **Response `200 OK`:** `ExtractionResponse`:
+  - `request_id`
+  - `status`: `"completed"` | `"needs_review"`
+  - `extraction`: `ExtractedQuestion` (verbatim text, type, subject, MCQ options, math expressions, tables, diagram descriptions, missing/unreadable regions, uncertainty)
+  - `validation`: `ExtractionValidationResult` (`is_valid`, `needs_review`, `status`, `issues`)
+  - `uncertainty`: `ExtractionUncertaintyInfo`
+  - `usage`: `ExtractionUsageMetadata` (`provider`, `model`, `prompt_version`, `input_tokens`, `output_tokens`, `total_tokens`, `latency_ms`, `retry_count` — tokens are `null` when unavailable)
+  - `image`: `ImageMetadata` (format, mime type, original/processed dimensions & byte sizes, `was_resized`)
+  - `reextraction_attempted`: `bool`
+- **Errors (`ErrorResponse`):** `400` (empty/corrupt/bad dims), `413` (oversized), `415` (unsupported format), `502` (provider/auth/invalid response), `503` (missing Gemini key), `504` (timeout).
+
+### `POST /api/v1/extraction/stream` (Phase 2)
+Same multipart upload contract returning `text/event-stream`. Emits `ExtractionStreamEvent` frames per [streaming-protocol.md](streaming-protocol.md).
 
 ### Canonical Error Response (`ErrorResponse`)
 
-Returned by all exception handlers (`AppError`, `RequestValidationError`, `HTTPException`, unhandled exceptions):
-
 ```json
 {
-  "error_code": "PROVIDER_NOT_CONFIGURED",
-  "message": "Provider 'gemini' is not configured.",
+  "error_code": "PROVIDER_TIMEOUT",
+  "message": "Provider 'gemini' timed out after 30.0s.",
   "correlation_id": "req-corr-12345",
   "details": [],
   "metadata": {}
 }
 ```
 
-## Planned Endpoints (Phase 2+ — Not Yet Implemented)
+## Planned Endpoints (Phase 3+ — Not Yet Implemented)
 
-- `POST /v1/solve` — Multipart/image request returning structured extraction, reasoning, verification, and governance decision (exact contract to be finalized in Phase 2/3).
-- `POST /v1/solve/stream` — Same input contract returning `text/event-stream` conforming to [streaming-protocol.md](streaming-protocol.md).
-- Request/response schemas will keep `extraction`, `reasoning`, `verification`, and `governance` fields clearly separated.
+- `POST /v1/solve` and `POST /v1/solve/stream` — Full extraction → reasoning → verification → governance pipeline.
