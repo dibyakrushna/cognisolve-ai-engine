@@ -476,3 +476,112 @@ def test_dag_enforces_size_and_depth_limits() -> None:
     with pytest.raises(DAGValidationError) as exc_edges:
         validate_verification_dag(ir, max_edges=2)
     assert exc_edges.value.code == "graph_limit_exceeded"
+
+
+# ---------------------------------------------------------------------------
+# Stage B1 Final Schema Hardening tests
+# ---------------------------------------------------------------------------
+
+
+def test_inferred_and_grounded_relation_provenance_validation() -> None:
+    rel = MathRelation(lhs="x", op=RelationOp.EQ, rhs="4")
+
+    # Inferred relation with empty derived_from must fail.
+    with pytest.raises(ValidationError):
+        VerifiedRelationFact(
+            fact_id="f_1",
+            run_id="r1",
+            derived_from=(),
+            relation=rel,
+            origin="inferred",
+        )
+
+    # Valid inferred relation with dependencies passes.
+    ok_inf = VerifiedRelationFact(
+        fact_id="f_2",
+        run_id="r1",
+        derived_from=("p_1", "c_1"),
+        relation=rel,
+        origin="inferred",
+    )
+    assert ok_inf.derived_from == ("p_1", "c_1")
+
+    # Grounded premise without src_/p_ provenance must fail.
+    with pytest.raises(ValidationError):
+        VerifiedRelationFact(
+            fact_id="f_3",
+            run_id="r1",
+            derived_from=(),
+            relation=rel,
+            origin="grounded_premise",
+        )
+
+
+def test_domain_condition_requires_symbol_or_expression() -> None:
+    with pytest.raises(ValidationError):
+        VerifiedDomainConditionFact(
+            fact_id="f_1",
+            run_id="r1",
+            symbol=None,
+            expression=None,
+            condition="nonzero",
+            established_by="extracted_source",
+        )
+
+
+def test_parameterized_solution_validation() -> None:
+    # Free variable overlapping binding key must fail.
+    with pytest.raises(ValidationError):
+        ParameterizedSolution(free_parameters=["x"], bindings={"x": "x + 1"})
+
+    # Duplicate free parameters must fail.
+    with pytest.raises(ValidationError):
+        ParameterizedSolution(free_parameters=["d", "d"], bindings={"a": "10 - d"})
+
+
+def test_finite_solution_validation() -> None:
+    # Inconsistent keys across branches must fail.
+    with pytest.raises(ValidationError):
+        FiniteCompleteSolution(branches=[{"x": "1"}, {"y": "2"}])
+
+    # Duplicate branches must fail.
+    with pytest.raises(ValidationError):
+        FiniteCompleteSolution(branches=[{"x": "1"}, {"x": "1"}])
+
+
+def test_dag_deduplicates_duplicate_dependencies() -> None:
+    ir = VerificationIR(
+        premises=[_sample_premise("p_1")],
+        claims=[
+            EvaluateExpressionClaim(
+                claim_id="c_1",
+                depends_on=["p_1", "p_1"],
+                target_expression="x",
+                proposed_value="1",
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    dag = validate_verification_dag(ir)
+    assert dag.edge_count == 1
+    assert dag.topological_order == ("c_1",)
+
+
+def test_source_catalog_label_collisions_and_empty_uncertain_option() -> None:
+    ext = ExtractedQuestion(
+        question_text="Choose the right value.",
+        question_type=QuestionType.MCQ,
+        mcq_options=[
+            MCQOption(label="a", text="1"),
+            MCQOption(label="(a)", text="2"),
+            MCQOption(label="a!", text="", is_uncertain=True),
+        ],
+    )
+    cat = build_source_catalog(ext)
+    assert list(cat.spans.keys()) == ["src_qt_0", "src_opt_a", "src_opt_a_1", "src_opt_a_2"]
+    empty_span = cat.get("src_opt_a_2")
+    assert empty_span is not None
+    assert empty_span.text == "[unreadable]"
+    assert empty_span.is_uncertain is True
+    assert empty_span.is_placeholder is True
+

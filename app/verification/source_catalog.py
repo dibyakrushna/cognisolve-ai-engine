@@ -34,6 +34,7 @@ class SourceSpan(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000)
     content_hash: str = Field(..., min_length=64, max_length=64)
     is_uncertain: bool = False
+    is_placeholder: bool = False
 
 
 class SourceCatalog(BaseModel):
@@ -81,7 +82,13 @@ def build_source_catalog(extraction: ExtractedQuestion) -> SourceCatalog:
         norm = _normalize_for_uncertainty(text)
         return any(hint and (hint in norm or norm in hint) for hint in uncertain_hints)
 
-    def _add(source_id: str, kind: SourceKind, text: str, explicit_uncertain: bool = False) -> None:
+    def _add(
+        source_id: str,
+        kind: SourceKind,
+        text: str,
+        explicit_uncertain: bool = False,
+        is_placeholder: bool = False,
+    ) -> None:
         cleaned = text.strip()
         if not cleaned:
             return
@@ -91,6 +98,7 @@ def build_source_catalog(extraction: ExtractedQuestion) -> SourceCatalog:
             text=cleaned,
             content_hash=_sha256_hex(f"{kind.value}:{source_id}:{cleaned}"),
             is_uncertain=_span_is_uncertain(cleaned, explicit_uncertain),
+            is_placeholder=is_placeholder,
         )
 
     if extraction.question_text.strip():
@@ -106,6 +114,16 @@ def build_source_catalog(extraction: ExtractedQuestion) -> SourceCatalog:
             opt_id = f"src_opt_{slug}_{idx}"
         if opt.text.strip():
             _add(opt_id, SourceKind.MCQ_OPTION, opt.text, explicit_uncertain=opt.is_uncertain)
+        else:
+            # Preserve unreadable/empty MCQ option evidence as an explicit placeholder
+            # so downstream grounding never mistakes it for real mathematical content.
+            _add(
+                opt_id,
+                SourceKind.MCQ_OPTION,
+                "[unreadable]",
+                explicit_uncertain=True,
+                is_placeholder=True,
+            )
 
     for t_idx, table in enumerate(extraction.tables):
         for r_idx, row in enumerate(table.rows):

@@ -17,7 +17,7 @@ from enum import Enum
 import heapq
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # Resource and graph complexity bounds
 MAX_PREMISES = 12
@@ -205,6 +205,29 @@ class FiniteCompleteSolution(BaseModel):
     kind: Literal["finite_complete"] = "finite_complete"
     branches: list[dict[str, str]] = Field(..., min_length=1, max_length=MAX_BRANCHES)
 
+    @model_validator(mode="after")
+    def _validate_branches(self) -> "FiniteCompleteSolution":
+        ref_keys: frozenset[str] | None = None
+        seen_branches: set[tuple[tuple[str, str], ...]] = set()
+        for branch in self.branches:
+            if not branch:
+                raise ValueError("Solution branch cannot be empty.")
+            for k, v in branch.items():
+                if not k or not k.strip():
+                    raise ValueError("Solution variable name cannot be empty.")
+                if not v or not v.strip():
+                    raise ValueError(f"Solution value for '{k}' cannot be empty.")
+            key_set = frozenset(branch.keys())
+            if ref_keys is None:
+                ref_keys = key_set
+            elif key_set != ref_keys:
+                raise ValueError("All solution branches must contain consistent variable keys.")
+            canonical = tuple(sorted((k.strip(), v.strip()) for k, v in branch.items()))
+            if canonical in seen_branches:
+                raise ValueError("Duplicate solution branch detected.")
+            seen_branches.add(canonical)
+        return self
+
 
 class ParameterizedSolution(BaseModel):
     """Infinite solution family parameterized by explicit free variables."""
@@ -214,6 +237,29 @@ class ParameterizedSolution(BaseModel):
     kind: Literal["parameterized"] = "parameterized"
     free_parameters: list[str] = Field(..., min_length=1, max_length=6)
     bindings: dict[str, str] = Field(..., min_length=1, max_length=6)
+
+    @model_validator(mode="after")
+    def _validate_parameters_and_bindings(self) -> "ParameterizedSolution":
+        cleaned_params: list[str] = []
+        seen_params: set[str] = set()
+        for p in self.free_parameters:
+            stripped = p.strip()
+            if not stripped:
+                raise ValueError("free_parameters entries cannot be empty.")
+            if stripped in seen_params:
+                raise ValueError(f"Duplicate free parameter '{stripped}'.")
+            seen_params.add(stripped)
+            cleaned_params.append(stripped)
+        for k, v in self.bindings.items():
+            ks = k.strip()
+            vs = v.strip()
+            if not ks or not vs:
+                raise ValueError("Binding keys and values cannot be empty.")
+            if ks in seen_params:
+                raise ValueError(
+                    f"Free parameter '{ks}' cannot also appear as a binding key."
+                )
+        return self
 
 
 class IncompleteSolution(BaseModel):
@@ -252,6 +298,19 @@ class VerifiedRelationFact(_BaseVerifiedFact):
     relation: MathRelation
     origin: Literal["grounded_premise", "inferred"]
 
+    @model_validator(mode="after")
+    def _validate_provenance(self) -> "VerifiedRelationFact":
+        if self.origin == "inferred" and not self.derived_from:
+            raise ValueError("Inferred VerifiedRelationFact requires non-empty derived_from.")
+        if self.origin == "grounded_premise":
+            if not self.derived_from or not all(
+                ref.startswith(("src_", "p_")) for ref in self.derived_from
+            ):
+                raise ValueError(
+                    "Grounded premise VerifiedRelationFact requires source/premise provenance in derived_from."
+                )
+        return self
+
 
 class VerifiedAssignmentFact(_BaseVerifiedFact):
     kind: Literal["assignment"] = "assignment"
@@ -277,6 +336,16 @@ class VerifiedDomainConditionFact(_BaseVerifiedFact):
     expression: str | None = Field(default=None, max_length=256)
     condition: Literal["positive", "nonnegative", "negative", "nonzero", "integer", "real"]
     established_by: Literal["extracted_source", "well_definedness"]
+
+    @model_validator(mode="after")
+    def _validate_target_present(self) -> "VerifiedDomainConditionFact":
+        has_symbol = bool(self.symbol and self.symbol.strip())
+        has_expr = bool(self.expression and self.expression.strip())
+        if not has_symbol and not has_expr:
+            raise ValueError(
+                "VerifiedDomainConditionFact requires at least one of 'symbol' or 'expression'."
+            )
+        return self
 
 
 VerifiedFact = Annotated[
