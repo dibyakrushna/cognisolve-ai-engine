@@ -266,11 +266,20 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
             raise UnsafeExpressionError("Combined equations exceed maximum distinct symbols.")
 
         subs_map: dict[sp.Symbol, sp.Expr] = {}
+        expr_claims: list[tuple[str, sp.Expr, str, sp.Expr]] = []
         for var_name, raw_val in request.substitutions.items():
-            if not _is_allowed_symbol(var_name):
-                raise UnsafeExpressionError(f"Variable '{var_name}' is not allowed.")
             val_expr, _ = safe_parse_expression(raw_val)
-            subs_map[sp.Symbol(var_name)] = val_expr
+            if _is_allowed_symbol(var_name):
+                subs_map[sp.Symbol(var_name)] = val_expr
+            else:
+                # Never treat compound expressions as variable names; validate safely
+                # and verify them as derived claims against the original constraints.
+                key_expr, _ = safe_parse_expression(var_name)
+                if not key_expr.free_symbols:
+                    raise UnsafeExpressionError(
+                        f"Substitution key '{var_name}' is not a valid symbol or expression."
+                    )
+                expr_claims.append((var_name, key_expr, raw_val, val_expr))
     except UnsafeExpressionError as exc:
         return VerificationResult(
             request_id=req_id,
@@ -281,7 +290,169 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
             proposed_answer=request.proposed_answer,
         )
 
-    # Case 1: Explicit variable substitutions -> check EVERY equation AND optional target_expression.
+    # Case 1a: Derived expression claims (e.g., {"2*a + 23*d": "75", "S24": "900"}).
+    # Never trust these as substitutions to satisfy the original constraints; solve the
+    # original equations independently and check every claim and optional target_expression.
+    if expr_claims:
+        target_expr: sp.Expr | None = None
+        proposed_expr: sp.Expr | None = None
+        prop_syms: set[str] = set()
+        target_syms: set[str] = set()
+        if request.target_expression:
+            try:
+                target_expr, target_syms = safe_parse_expression(request.target_expression)
+                proposed_expr, prop_syms = safe_parse_expression(request.proposed_answer)
+            except UnsafeExpressionError as exc:
+                return VerificationResult(
+                    request_id=req_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                    reason=str(exc),
+                    expression="; ".join(raw_equations),
+                    proposed_answer=request.proposed_answer,
+                )
+
+        preferred = [
+            sym
+            for name, sym in all_symbols.items()
+            if name not in prop_syms and name in target_syms
+        ]
+        others = [
+            sym
+            for name, sym in all_symbols.items()
+            if name not in prop_syms and name not in target_syms
+        ]
+        solve_vars = preferred + others or list(all_symbols.values())
+        try:
+            solutions = sp.solve(parsed_eqs, solve_vars, dict=True)
+        except Exception as exc:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason=f"Could not solve equation system safely ({type(exc).__name__}).",
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+        if not solutions:
+            return VerificationResult(
+                request_id=req_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.SYMPY_MULTI_EQUATION,
+                reason="No symbolic solution found to verify derived expressions.",
+                expression="; ".join(raw_equations),
+                proposed_answer=request.proposed_answer,
+            )
+
+        sol = solutions[0]
+        checks = []
+        all_ok = True
+        has_unverifiable = False
+
+        claim_items: list[tuple[str, str, sp.Expr, str, sp.Expr]] = [
+            ("derived_expression", raw_k, k_expr, raw_v, v_expr)
+            for raw_k, k_expr, raw_v, v_expr in expr_claims
+        ]
+        for sym, v_expr in subs_map.items():
+            claim_items.append(
+                ("derived_symbol", sym.name, sym, str(v_expr), v_expr)
+            )
+
+        for check_kind, raw_k, k_expr, raw_v, v_expr in claim_items:
+            evaluated = sp.simplify(k_expr.subs(sol))
+            extra_syms = evaluated.free_symbols - v_expr.free_symbols
+            if extra_syms:
+                has_unverifiable = True
+                checks.append(
+                    {
+                        "check": check_kind,
+                        "expression": raw_k,
+                        "evaluated": str(evaluated),
+                        "claimed": raw_v,
+                        "satisfied": None,
+                        "comparison": "unresolved_free_symbols",
+                    }
+                )
+                continue
+            ok, detail = _expressions_equal(evaluated, v_expr, request.tolerance)
+            if ok is None:
+                has_unverifiable = True
+                checks.append(
+                    {
+                        "check": check_kind,
+                        "expression": raw_k,
+                        "evaluated": str(evaluated),
+                        "claimed": raw_v,
+                        "satisfied": None,
+                        "comparison": detail,
+                    }
+                )
+                continue
+            checks.append(
+                {
+                    "check": check_kind,
+                    "expression": raw_k,
+                    "evaluated": str(evaluated),
+                    "claimed": raw_v,
+                    "satisfied": ok,
+                    "comparison": detail,
+                }
+            )
+            if not ok:
+                all_ok = False
+
+        if target_expr is not None and proposed_expr is not None:
+            evaluated_target = sp.simplify(target_expr.subs(sol))
+            target_ok, target_detail = _expressions_equal(
+                evaluated_target, proposed_expr, request.tolerance
+            )
+            if target_ok is None:
+                has_unverifiable = True
+                checks.append(
+                    {
+                        "check": "target_expression",
+                        "target": request.target_expression,
+                        "evaluated": str(evaluated_target),
+                        "proposed": request.proposed_answer,
+                        "satisfied": None,
+                        "comparison": target_detail,
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "check": "target_expression",
+                        "target": request.target_expression,
+                        "evaluated": str(evaluated_target),
+                        "proposed": request.proposed_answer,
+                        "satisfied": target_ok,
+                        "comparison": target_detail,
+                    }
+                )
+                if not target_ok:
+                    all_ok = False
+
+        if not all_ok:
+            status = VerificationStatus.INCORRECT
+            reason = "One or more derived expressions or target checks FAILED against original constraints."
+        elif has_unverifiable:
+            status = VerificationStatus.UNVERIFIABLE
+            reason = "Could not fully verify all derived expressions from original constraints."
+        else:
+            status = VerificationStatus.VERIFIED
+            reason = "All derived expressions and target checks are verified against original constraints."
+
+        return VerificationResult(
+            request_id=req_id,
+            status=status,
+            method=VerificationMethod.SYMPY_MULTI_EQUATION,
+            reason=reason,
+            expression="; ".join(raw_equations),
+            proposed_answer=request.proposed_answer,
+            details={"checks": checks},
+        )
+
+    # Case 1b: Explicit variable substitutions -> check EVERY equation AND optional target_expression.
     if subs_map:
         checks: list[dict[str, Any]] = []
         all_ok = True
@@ -388,7 +559,7 @@ def _verify_multi_equation(request: VerificationRequest) -> VerificationResult:
         if not solve_vars:
             solve_vars = list(all_symbols.values())
         try:
-            solutions = sp.solve(parsed_eqs, solve_vars[: len(parsed_eqs)], dict=True)
+            solutions = sp.solve(parsed_eqs, solve_vars, dict=True)
         except Exception as exc:
             return VerificationResult(
                 request_id=req_id,
