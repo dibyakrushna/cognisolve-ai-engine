@@ -81,6 +81,12 @@ Accuracy and separation rules:
 7. `verification_ir`: Provide a structured typed VerificationIR when mathematically applicable; otherwise set `verification_ir` to `null`.
    - Every `PremiseNode` in `premises` MUST cite an existing `source_id` from the provided `source_catalog`. NEVER invent new `source_id`s or hashes.
    - Do NOT reference spans marked `is_uncertain=true` or `is_placeholder=true` as grounded premises.
+   - Strict ID format contract (exact Pydantic patterns — IDs must be unique within their collections):
+     - `premise_id`: MUST start with `p_` followed by 1–24 lowercase letters, digits, or underscores (`^p_[a-z0-9_]{1,24}$`), e.g. `p_1`, `p_eq1`.
+     - `assumption_id`: MUST start with `a_` followed by 1–24 lowercase letters, digits, or underscores (`^a_[a-z0-9_]{1,24}$`), e.g. `a_1`, `a_pos_x`.
+     - `claim_id`: MUST start with `c_` followed by 1–24 lowercase letters, digits, or underscores (`^c_[a-z0-9_]{1,24}$`), e.g. `c_1`, `c_final`.
+     - `final_claim_id`: MUST match an existing `claim_id` in `claims` (`^c_[a-z0-9_]{1,24}$`).
+     - NEVER use generic IDs like `premise_1`, `assumption_1`, or `claim_1`.
    - Put ONLY explicit domain or denominator conditions in `assumptions` (`positive`, `nonnegative`, `negative`, `nonzero`, `integer`, `real`, `inequality`). Never invent convenient assumptions or supply provenance fields.
    - Every claim in `claims` MUST use a supported `kind` (`"evaluate_expression"`, `"solve_equation"`, `"equivalence"`, or `"progression"`), list exact `depends_on` node IDs (`p_*` or prior `c_*`), and list required `assumption_ids` (`a_*`).
    - Use standard explicit ASCII math (`*` for multiplication, `**` or `^` for powers, `(...)` for grouping, no LaTeX macros).

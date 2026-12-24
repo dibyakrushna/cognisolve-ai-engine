@@ -109,3 +109,35 @@ def test_missing_malformed_and_oversized_ir_classified_conservatively() -> None:
         json.dumps({**base, "verification_ir": {"x": "a" * (MAX_IR_JSON_BYTES + 10)}})
     )
     assert s_big == "invalid"
+
+
+def test_b5_2_prompt_v2_documents_exact_id_contract() -> None:
+    from app.extraction.schemas import ExtractedQuestion
+    from app.reasoning.prompts import build_reasoning_prompts
+    from app.verification.ir import (
+        PremiseNode,
+        ProposedAssumption,
+        SolveEquationClaim,
+        VerificationIR,
+    )
+
+    ext = ExtractedQuestion(question_text="Solve x = 1", mathematical_expressions=["x = 1"])
+    _, v2_sys, _ = build_reasoning_prompts(ext, prompt_version=REASONING_PROMPT_VERSION_V2)
+
+    assert "^p_[a-z0-9_]{1,24}$" in v2_sys
+    assert "^a_[a-z0-9_]{1,24}$" in v2_sys
+    assert "^c_[a-z0-9_]{1,24}$" in v2_sys
+    assert "final_claim_id" in v2_sys
+    assert "unique" in v2_sys.lower()
+    assert "premise_1" in v2_sys
+    assert "assumption_1" in v2_sys
+    assert "claim_1" in v2_sys
+
+    # Verify documented patterns match actual Pydantic field constraints.
+    assert PremiseNode.model_fields["premise_id"].metadata[0].pattern == "^p_[a-z0-9_]{1,24}$"
+    assert (
+        ProposedAssumption.model_fields["assumption_id"].metadata[0].pattern
+        == "^a_[a-z0-9_]{1,24}$"
+    )
+    assert SolveEquationClaim.model_fields["claim_id"].metadata[0].pattern == "^c_[a-z0-9_]{1,24}$"
+    assert VerificationIR.model_fields["final_claim_id"].metadata[0].pattern == "^c_[a-z0-9_]{1,24}$"
