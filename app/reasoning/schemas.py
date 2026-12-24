@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.extraction.schemas import ExtractedQuestion
+from app.verification.ir import VerificationIR
 
 
 class SolutionStatus(str, Enum):
@@ -82,6 +83,10 @@ class ReasoningResult(BaseModel):
     ambiguities: list[str] = Field(default_factory=list)
     solution_status: SolutionStatus = SolutionStatus.SOLVED
     verification_metadata: ModelVerificationHints = Field(default_factory=ModelVerificationHints)
+    verification_ir: VerificationIR | None = Field(
+        default=None,
+        description="Optional untrusted typed VerificationIR for Stage B2/B3 deterministic checking.",
+    )
 
 
 class ReasoningUsageMetadata(BaseModel):
@@ -111,6 +116,7 @@ class ReasoningResponse(BaseModel):
     solution_status: SolutionStatus
     deterministic_verified: Literal[False] = False
     verification_status: Literal["not_verified"] = "not_verified"
+    ir_parse_status: Literal["valid", "missing", "invalid"] | None = None
     reasoning: ReasoningResult
     uncertainty_inherited: bool = False
     usage: ReasoningUsageMetadata

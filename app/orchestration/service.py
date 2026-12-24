@@ -308,6 +308,28 @@ async def execute_stage3_verification(
         "verification_method": "none",
     }
 
+    # Never fall back to legacy PASS when the provider emitted an invalid VerificationIR.
+    if raw_ir is None and getattr(reasoning, "ir_parse_status", None) == "invalid":
+        meta["error_code"] = "invalid_verification_ir"
+        meta["verification_method"] = "ir_invalid"
+        return (
+            VerificationResult(
+                request_id=request_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.NONE,
+                reason="Provider emitted malformed or oversized VerificationIR.",
+                proposed_answer=reasoning.reasoning.proposed_final_answer,
+                details={
+                    "applicable": verify_applicable,
+                    "error_code": "invalid_verification_ir",
+                    "premise_verified": False,
+                    "provenance_mode": "ir_invalid",
+                },
+            ),
+            None,
+            meta,
+        )
+
     # Path A: Typed Stage B2 Verification IR
     if raw_ir is not None:
         try:

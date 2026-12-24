@@ -1,17 +1,20 @@
 """Async reasoning service wrapping OpenAIProvider with strict schema validation."""
 
 import json
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import ValidationError
 
 from app.core.exceptions import ProviderNotConfiguredError, ProviderResponseError
+from app.core.logging import get_logger
 from app.extraction.schemas import ExtractedQuestion
 from app.observability.context import TraceContext, get_correlation_id, trace_scope
 from app.observability.metrics import measure_latency
 from app.providers.base import ProviderRequest, ReasoningProvider
 from app.reasoning.prompts import (
     REASONING_PROMPT_VERSION,
+    REASONING_PROMPT_VERSION_V2,
     ExplanationLevel,
     build_reasoning_prompts,
     get_reasoning_response_schema,
@@ -22,10 +25,22 @@ from app.reasoning.schemas import (
     ReasoningUsageMetadata,
     SolutionStatus,
 )
+from app.verification.ir import VerificationIR
+from app.verification.source_catalog import build_source_catalog
+
+logger = get_logger(__name__)
+MAX_IR_JSON_BYTES = 16_384
 
 
-def parse_reasoning_result(raw_content: str) -> ReasoningResult:
-    """Strictly parse and validate raw JSON string from provider into ReasoningResult."""
+def parse_reasoning_result_with_ir_status(
+    raw_content: str,
+) -> tuple[ReasoningResult, Literal["valid", "missing", "invalid"]]:
+    """Strictly parse provider JSON while isolating malformed/oversized VerificationIR.
+
+    If `verification_ir` is invalid or exceeds payload bounds, it is NOT silently
+    repaired or trusted — it is cleared to `None` with `ir_parse_status='invalid'`
+    so downstream verification/governance safely returns UNVERIFIABLE / REVIEW.
+    """
     try:
         payload = json.loads(raw_content)
     except json.JSONDecodeError as exc:
@@ -34,12 +49,31 @@ def parse_reasoning_result(raw_content: str) -> ReasoningResult:
     if not isinstance(payload, dict):
         raise ProviderResponseError("openai", "OpenAI reasoning output must be a JSON object.")
 
+    ir_status: Literal["valid", "missing", "invalid"] = "missing"
+    raw_ir = payload.get("verification_ir")
+    if raw_ir is not None:
+        try:
+            ir_bytes = len(json.dumps(raw_ir, separators=(",", ":")).encode("utf-8"))
+            if ir_bytes > MAX_IR_JSON_BYTES:
+                raise ValueError("VerificationIR exceeds maximum allowed payload size.")
+            VerificationIR.model_validate(raw_ir)
+            ir_status = "valid"
+        except Exception:
+            ir_status = "invalid"
+            payload = {**payload, "verification_ir": None}
+
     try:
-        return ReasoningResult.model_validate(payload)
+        return ReasoningResult.model_validate(payload), ir_status
     except ValidationError as exc:
         raise ProviderResponseError(
             "openai", "OpenAI reasoning output failed schema validation."
         ) from exc
+
+
+def parse_reasoning_result(raw_content: str) -> ReasoningResult:
+    """Strictly parse and validate raw JSON string from provider into ReasoningResult."""
+    result, _ = parse_reasoning_result_with_ir_status(raw_content)
+    return result
 
 
 class ReasoningService:
@@ -72,11 +106,17 @@ class ReasoningService:
         """Generate structured reasoning output without claiming deterministic verification."""
         req_id = request_id or get_correlation_id() or uuid4().hex
         provider = self._ensure_provider()
+        source_catalog = (
+            build_source_catalog(extraction)
+            if self._prompt_version == REASONING_PROMPT_VERSION_V2
+            else None
+        )
         prompt_version, system_prompt, user_prompt = build_reasoning_prompts(
             extraction,
             prompt_version=self._prompt_version,
             solving_instruction=solving_instruction,
             explanation_level=explanation_level,
+            source_catalog=source_catalog,
         )
         schema = get_reasoning_response_schema()
 
@@ -96,7 +136,22 @@ class ReasoningService:
                     )
                 )
 
-        result = parse_reasoning_result(provider_resp.content)
+        result, ir_parse_status = parse_reasoning_result_with_ir_status(provider_resp.content)
+        logger.info(
+            "Reasoning result parsed",
+            extra={
+                "request_id": req_id,
+                "model": provider_resp.model,
+                "prompt_version": prompt_version,
+                "ir_parse_status": ir_parse_status,
+                "proposed_premise_count": (
+                    len(result.verification_ir.premises) if result.verification_ir else 0
+                ),
+                "proposed_claim_count": (
+                    len(result.verification_ir.claims) if result.verification_ir else 0
+                ),
+            },
+        )
         uncertainty_inherited = (
             extraction.has_uncertainty
             or bool(extraction.uncertain_regions)
@@ -138,6 +193,7 @@ class ReasoningService:
             solution_status=result.solution_status,
             deterministic_verified=False,
             verification_status="not_verified",
+            ir_parse_status=ir_parse_status,
             reasoning=result,
             uncertainty_inherited=uncertainty_inherited,
             usage=usage,
