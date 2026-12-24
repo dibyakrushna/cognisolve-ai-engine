@@ -511,3 +511,364 @@ def test_ap_needs_no_positivity_and_division_by_unproven_zero_blocked() -> None:
     rep_div = verify_ir(ir_div, cat_div, run_id="r-div")
     assert rep_div.question_status == QuestionVerificationStatus.UNVERIFIABLE
     assert rep_div.claim_results[0].conditions_required
+
+
+# ---------------------------------------------------------------------------
+# Stage B2 Hardening Pass regression tests (Fixes A, B, C & domain context)
+# ---------------------------------------------------------------------------
+
+
+def test_fix_a_domain_enforcement_in_solve_equation() -> None:
+    # 1. Positive assumption rejects negative root and verifies unique positive root.
+    _, cat_pos = _catalog(text="x is positive", exprs=["x**2 = 4"])
+    ir_bad_pos = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="x**2", op=RelationOp.EQ, rhs="4"),
+                source_id="src_expr_0",
+            )
+        ],
+        assumptions=[
+            ProposedAssumption(assumption_id="a_1", kind="positive", symbol="x", source_id="src_qt_0")
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                assumption_ids=["a_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "-2"},
+                require_unique=False,
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    assert verify_ir(ir_bad_pos, cat_pos, run_id="r-pos-bad").question_status == (
+        QuestionVerificationStatus.INCORRECT
+    )
+
+    ir_ok_pos = ir_bad_pos.model_copy(
+        update={
+            "claims": [
+                SolveEquationClaim(
+                    claim_id="c_1",
+                    depends_on=["p_1"],
+                    assumption_ids=["a_1"],
+                    unknowns=["x"],
+                    proposed_solution={"x": "2"},
+                    require_unique=True,
+                )
+            ]
+        }
+    )
+    rep_ok = verify_ir(ir_ok_pos, cat_pos, run_id="r-pos-ok")
+    assert rep_ok.question_status == QuestionVerificationStatus.VERIFIED
+    assert "filtered" in rep_ok.claim_results[0].reason
+
+    # 2. Negative assumption rejects positive root.
+    _, cat_neg = _catalog(text="x is negative", exprs=["x**2 = 4"])
+    ir_bad_neg = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="x**2", op=RelationOp.EQ, rhs="4"),
+                source_id="src_expr_0",
+            )
+        ],
+        assumptions=[
+            ProposedAssumption(assumption_id="a_1", kind="negative", symbol="x", source_id="src_qt_0")
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                assumption_ids=["a_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "2"},
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    assert verify_ir(ir_bad_neg, cat_neg, run_id="r-neg-bad").question_status == (
+        QuestionVerificationStatus.INCORRECT
+    )
+
+    # 3. Nonzero assumption rejects zero root.
+    _, cat_nz = _catalog(text="x != 0", exprs=["x*(x - 2) = 0"])
+    ir_bad_nz = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="x*(x - 2)", op=RelationOp.EQ, rhs="0"),
+                source_id="src_expr_0",
+            )
+        ],
+        assumptions=[
+            ProposedAssumption(assumption_id="a_1", kind="nonzero", symbol="x", source_id="src_qt_0")
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                assumption_ids=["a_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "0"},
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    assert verify_ir(ir_bad_nz, cat_nz, run_id="r-nz-bad").question_status == (
+        QuestionVerificationStatus.INCORRECT
+    )
+
+    # 4. Integer assumption rejects non-integer root 3/2.
+    _, cat_int = _catalog(text="x is an integer", exprs=["2*x = 3"])
+    ir_bad_int = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="2*x", op=RelationOp.EQ, rhs="3"),
+                source_id="src_expr_0",
+            )
+        ],
+        assumptions=[
+            ProposedAssumption(assumption_id="a_1", kind="integer", symbol="x", source_id="src_qt_0")
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                assumption_ids=["a_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "3/2"},
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    assert verify_ir(ir_bad_int, cat_int, run_id="r-int-bad").question_status == (
+        QuestionVerificationStatus.INCORRECT
+    )
+
+    # 5. Real domain rejects complex root of x^2 + 1 = 0.
+    _, cat_real = _catalog(text="x is a real number", exprs=["x**2 + 1 = 0"])
+    ir_real = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="x**2 + 1", op=RelationOp.EQ, rhs="0"),
+                source_id="src_expr_0",
+            )
+        ],
+        assumptions=[
+            ProposedAssumption(assumption_id="a_1", kind="real", symbol="x", source_id="src_qt_0")
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                assumption_ids=["a_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "1"},
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    assert verify_ir(ir_real, cat_real, run_id="r-real-bad").question_status == (
+        QuestionVerificationStatus.INCORRECT
+    )
+
+
+def test_fix_b_boolean_true_false_and_rational_identity_safety() -> None:
+    # Rational identity (x - 1)/(x - 1) = 1: no AttributeError crash!
+    _, cat_id = _catalog(exprs=["(x - 1)/(x - 1) = 1"])
+    ir_excl = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="(x - 1)/(x - 1)", op=RelationOp.EQ, rhs="1"),
+                source_id="src_expr_0",
+            )
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "1"},
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    rep_excl = verify_ir(ir_excl, cat_id, run_id="r-id-excl")
+    assert rep_excl.question_status == QuestionVerificationStatus.INCORRECT
+    assert "x - 1 != 0" in rep_excl.claim_results[0].conditions_required
+
+    ir_outside = ir_excl.model_copy(
+        update={
+            "claims": [
+                SolveEquationClaim(
+                    claim_id="c_1",
+                    depends_on=["p_1"],
+                    unknowns=["x"],
+                    proposed_solution={"x": "2"},
+                )
+            ]
+        }
+    )
+    rep_out = verify_ir(ir_outside, cat_id, run_id="r-id-out")
+    assert rep_out.question_status == QuestionVerificationStatus.UNVERIFIABLE
+    assert "x - 1 != 0" in rep_out.claim_results[0].conditions_required
+
+    # BooleanTrue: x = x
+    _, cat_t = _catalog(exprs=["x = x"])
+    ir_t = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="x", op=RelationOp.EQ, rhs="x"),
+                source_id="src_expr_0",
+            )
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "5"},
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    assert verify_ir(ir_t, cat_t, run_id="r-bool-t").question_status == (
+        QuestionVerificationStatus.UNVERIFIABLE
+    )
+
+    # BooleanFalse: 1 = 2
+    _, cat_f = _catalog(exprs=["1 = 2"])
+    ir_f = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="1", op=RelationOp.EQ, rhs="2"),
+                source_id="src_expr_0",
+            )
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "1"},
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    assert verify_ir(ir_f, cat_f, run_id="r-bool-f").question_status == (
+        QuestionVerificationStatus.INCORRECT
+    )
+
+
+def test_fix_c_progression_checks_all_branches_and_disagreements() -> None:
+    # (a - 1)*(a - 2) = 0 with [a, 2, 3]: a=1 is AP, a=2 is NOT AP -> UNVERIFIABLE!
+    _, cat_dis = _catalog(exprs=["(a - 1)*(a - 2) = 0"])
+    ir_dis = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="(a - 1)*(a - 2)", op=RelationOp.EQ, rhs="0"),
+                source_id="src_expr_0",
+            )
+        ],
+        claims=[
+            ProgressionClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                sequence_terms=["a", "2", "3"],
+                proposed_classification="ap",
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    rep_dis = verify_ir(ir_dis, cat_dis, run_id="r-prog-dis")
+    assert rep_dis.question_status == QuestionVerificationStatus.UNVERIFIABLE
+
+    # Multiple branches ALL satisfying AP: [a, 3, 6 - a] always has equal diffs (3 - a)
+    _, cat_all = _catalog(exprs=["(a - 2)*(a - 4) = 0"])
+    ir_all = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="(a - 2)*(a - 4)", op=RelationOp.EQ, rhs="0"),
+                source_id="src_expr_0",
+            )
+        ],
+        claims=[
+            ProgressionClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                sequence_terms=["a", "3", "6 - a"],
+                proposed_classification="ap",
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    rep_all = verify_ir(ir_all, cat_all, run_id="r-prog-all")
+    assert rep_all.question_status == QuestionVerificationStatus.VERIFIED
+
+
+def test_domain_context_separates_positive_and_negative_symbols() -> None:
+    from app.verification.ir import VerifiedDomainConditionFact
+    from app.verification.provenance import _build_domain_context
+
+    facts = [
+        VerifiedDomainConditionFact(
+            fact_id="f_1",
+            run_id="r1",
+            symbol="p",
+            condition="positive",
+            established_by="extracted_source",
+        ),
+        VerifiedDomainConditionFact(
+            fact_id="f_2",
+            run_id="r1",
+            symbol="n",
+            condition="negative",
+            established_by="extracted_source",
+        ),
+    ]
+    pos_syms, neg_syms, nz_exprs = _build_domain_context(facts)
+    assert pos_syms == {"p"}
+    assert neg_syms == {"n"}
+    assert "n" not in pos_syms
+    assert "p" not in neg_syms
+    assert any(str(e) == "n" for e in nz_exprs)
+
+
+def test_candidate_solution_does_not_claim_completeness_when_require_unique_false() -> None:
+    _, cat = _catalog(exprs=["x**2 = 4"])
+    ir = VerificationIR(
+        premises=[
+            PremiseNode(
+                premise_id="p_1",
+                relation=MathRelation(lhs="x**2", op=RelationOp.EQ, rhs="4"),
+                source_id="src_expr_0",
+            )
+        ],
+        claims=[
+            SolveEquationClaim(
+                claim_id="c_1",
+                depends_on=["p_1"],
+                unknowns=["x"],
+                proposed_solution={"x": "2"},
+                require_unique=False,
+            )
+        ],
+        final_claim_id="c_1",
+    )
+    rep = verify_ir(ir, cat, run_id="r-cand")
+    assert rep.question_status == QuestionVerificationStatus.UNVERIFIABLE
+    sol_fact = rep.claim_results[0].emitted_facts[0]
+    assert isinstance(sol_fact.solution, FiniteCompleteSolution)  # type: ignore[union-attr]
+    assert len(sol_fact.solution.branches) == 2  # type: ignore[union-attr]
+

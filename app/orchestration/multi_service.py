@@ -35,9 +35,10 @@ from app.orchestration.multi_schemas import (
 )
 from app.orchestration.service import (
     VerifierFn,
-    _build_verification_request,
     _sum_optional,
+    execute_stage3_verification,
 )
+from app.verification.worker import IsolatedVerificationWorker
 from app.reasoning.prompts import EXPLANATION_LEVEL_GUIDANCE, ExplanationLevel
 from app.reasoning.schemas import SolutionStatus
 from app.reasoning.service import ReasoningService
@@ -173,6 +174,7 @@ class MultiQuestionSolveService:
         extraction_service: ExtractionService,
         reasoning_service: ReasoningService,
         verifier: VerifierFn = verify_math_claim,
+        isolated_worker: IsolatedVerificationWorker | None = None,
         policy_engine: PolicyEngine | None = None,
         audit_exporter: AuditExporter | None = None,
         langfuse_hook: LangfuseTracingHook | None = None,
@@ -182,6 +184,7 @@ class MultiQuestionSolveService:
         self._extraction_service = extraction_service
         self._reasoning_service = reasoning_service
         self._verifier = verifier
+        self._isolated_worker = isolated_worker
         self._policy_engine = policy_engine
         self._audit_exporter = audit_exporter
         self._langfuse_hook = langfuse_hook
@@ -221,6 +224,7 @@ class MultiQuestionSolveService:
         reasoning,
         verification: VerificationResult | None,
         stopped_early: bool,
+        ir_report=None,
     ) -> AuditDecision | None:
         if self._policy_engine is None:
             return None
@@ -230,6 +234,7 @@ class MultiQuestionSolveService:
                 "extraction": ext_view,
                 "reasoning": reasoning,
                 "verification": verification,
+                "ir_report": ir_report,
                 "stopped_early": stopped_early,
             },
         )
@@ -345,38 +350,13 @@ class MultiQuestionSolveService:
                     ),
                 )
 
-        # Stage A: determine applicability independently from extraction (never trust LLM "none").
-        verify_applicable = is_verification_applicable(ext_view)
-        verify_req = _build_verification_request(reasoning, q_corr)
-        if verify_req is None:
-            verification = VerificationResult(
-                request_id=q_corr,
-                status=VerificationStatus.UNVERIFIABLE,
-                method=VerificationMethod.NONE,
-                reason=(
-                    "Deterministic verification is not applicable for this question."
-                    if not verify_applicable
-                    else "Insufficient supported verification metadata; check skipped."
-                ),
-                proposed_answer=reasoning.reasoning.proposed_final_answer,
-                details={"applicable": verify_applicable},
-            )
-        else:
-            try:
-                verification = await asyncio.to_thread(self._verifier, verify_req)
-                if "applicable" not in verification.details:
-                    verification = verification.model_copy(
-                        update={"details": {**verification.details, "applicable": True}}
-                    )
-            except Exception as exc:
-                verification = VerificationResult(
-                    request_id=q_corr,
-                    status=VerificationStatus.UNVERIFIABLE,
-                    method=VerificationMethod.NONE,
-                    reason=f"Verification failed unexpectedly ({type(exc).__name__}).",
-                    proposed_answer=reasoning.reasoning.proposed_final_answer,
-                    details={"applicable": True},
-                )
+        verification, ir_report, ver_meta = await execute_stage3_verification(
+            extraction=ext_view,
+            reasoning=reasoning,
+            request_id=q_corr,
+            verifier=self._verifier,
+            isolated_worker=self._isolated_worker,
+        )
 
         audit = await self._run_governance(
             request_id=request_id,
@@ -385,6 +365,7 @@ class MultiQuestionSolveService:
             reasoning=reasoning,
             verification=verification,
             stopped_early=False,
+            ir_report=ir_report,
         )
 
         est_cost = self._estimate_cost(

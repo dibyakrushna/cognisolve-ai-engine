@@ -23,13 +23,24 @@ from app.orchestration.schemas import SolveResponse, SolveUsageSummary
 from app.reasoning.schemas import ReasoningResponse, SolutionStatus
 from app.reasoning.service import ReasoningService
 from app.schemas.streaming import SolveEventName, SolveStreamEvent
+from app.verification.ir import (
+    FiniteCompleteSolution,
+    QuestionVerificationStatus,
+    VerificationIR,
+)
+from app.verification.provenance import (
+    IRVerificationReport,
+    verify_ir,
+)
 from app.verification.schemas import (
     VerificationMethod,
     VerificationRequest,
     VerificationResult,
     VerificationStatus,
 )
+from app.verification.source_catalog import build_source_catalog
 from app.verification.sympy_verifier import verify_math_claim
+from app.verification.worker import IsolatedVerificationWorker
 
 logger = get_logger(__name__)
 
@@ -217,6 +228,195 @@ def _build_verification_request(
     )
 
 
+def _ir_report_to_verification_result(
+    *,
+    report: IRVerificationReport,
+    request_id: str,
+    proposed_answer: str | None,
+    applicable: bool,
+    worker_duration_ms: float | None = None,
+    timed_out: bool = False,
+    error_code: str | None = None,
+) -> VerificationResult:
+    """Convert Stage B2 IRVerificationReport into backward-compatible VerificationResult."""
+    status_map = {
+        QuestionVerificationStatus.VERIFIED: VerificationStatus.VERIFIED,
+        QuestionVerificationStatus.INCORRECT: VerificationStatus.INCORRECT,
+        QuestionVerificationStatus.UNVERIFIABLE: VerificationStatus.UNVERIFIABLE,
+    }
+    branch_count = 0
+    for cr in report.claim_results:
+        for fact in cr.emitted_facts:
+            sol = getattr(fact, "solution", None)
+            if isinstance(sol, FiniteCompleteSolution):
+                branch_count = max(branch_count, len(sol.branches))
+
+    details: dict[str, Any] = {
+        "applicable": applicable,
+        "provenance_mode": "ir",
+        "claim_count": len(report.claim_results),
+        "branch_count": branch_count,
+        "timed_out": timed_out,
+    }
+    if worker_duration_ms is not None:
+        details["worker_duration_ms"] = worker_duration_ms
+    if error_code is not None:
+        details["error_code"] = error_code
+
+    # Expose Stage A coverage evidence when target was deterministically verified.
+    method = VerificationMethod.SYMPY_MULTI_EQUATION
+    if report.target_result is not None and report.question_status == QuestionVerificationStatus.VERIFIED:
+        details["target"] = report.target_result.target_expression or "requested_target"
+        details["evaluated"] = report.target_result.computed_value or proposed_answer
+        details["comparison"] = "symbolic_zero"
+    elif report.question_status == QuestionVerificationStatus.VERIFIED:
+        details["target"] = "final_claim"
+        details["evaluated"] = proposed_answer
+        details["comparison"] = "symbolic_zero"
+
+    return VerificationResult(
+        request_id=request_id,
+        status=status_map[report.question_status],
+        method=method,
+        reason=report.reason,
+        proposed_answer=proposed_answer,
+        details=details,
+    )
+
+
+async def execute_stage3_verification(
+    *,
+    extraction: ExtractionResponse,
+    reasoning: ReasoningResponse,
+    request_id: str,
+    verifier: VerifierFn,
+    isolated_worker: IsolatedVerificationWorker | None = None,
+    verification_ir: Any | None = None,
+) -> tuple[VerificationResult, IRVerificationReport | None, dict[str, Any]]:
+    """Shared B3 verification execution path for single- and multi-question services."""
+    verify_applicable = is_verification_applicable(extraction)
+    raw_ir = (
+        verification_ir
+        if verification_ir is not None
+        else getattr(reasoning.reasoning, "verification_ir", None)
+    )
+    meta: dict[str, Any] = {
+        "applicable": verify_applicable,
+        "timed_out": False,
+        "error_code": None,
+        "verification_method": "none",
+    }
+
+    # Path A: Typed Stage B2 Verification IR
+    if raw_ir is not None:
+        try:
+            ir = (
+                raw_ir
+                if isinstance(raw_ir, VerificationIR)
+                else VerificationIR.model_validate(raw_ir)
+            )
+        except Exception as exc:
+            meta["error_code"] = "invalid_verification_ir"
+            meta["verification_method"] = "ir_invalid"
+            return (
+                VerificationResult(
+                    request_id=request_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.NONE,
+                    reason=f"Invalid VerificationIR payload ({type(exc).__name__}).",
+                    proposed_answer=reasoning.reasoning.proposed_final_answer,
+                    details={
+                        "applicable": verify_applicable,
+                        "error_code": "invalid_verification_ir",
+                        "premise_verified": False,
+                        "provenance_mode": "ir_invalid",
+                    },
+                ),
+                None,
+                meta,
+            )
+
+        catalog = build_source_catalog(extraction.extraction)
+        worker_ms: float | None = None
+        timed_out = False
+        err_code: str | None = None
+        if isolated_worker is not None:
+            worker_res = await isolated_worker.verify_ir_isolated(
+                ir, catalog, run_id=request_id, request_id=request_id
+            )
+            ir_report = worker_res.report
+            worker_ms = worker_res.meta.execution_ms
+            timed_out = worker_res.meta.timed_out
+            err_code = worker_res.meta.error_code
+        else:
+            ir_report = await asyncio.to_thread(verify_ir, ir, catalog, run_id=request_id)
+
+        meta["verification_method"] = "ir_provenance"
+        meta["timed_out"] = timed_out
+        meta["error_code"] = err_code
+        ver = _ir_report_to_verification_result(
+            report=ir_report,
+            request_id=request_id,
+            proposed_answer=reasoning.reasoning.proposed_final_answer,
+            applicable=verify_applicable,
+            worker_duration_ms=worker_ms,
+            timed_out=timed_out,
+            error_code=err_code,
+        )
+        return ver, ir_report, meta
+
+    # Path B: Conservative legacy compatibility path (before B4 prompts emit IR)
+    verify_req = _build_verification_request(reasoning, request_id)
+    if verify_req is None:
+        meta["verification_method"] = "none"
+        return (
+            VerificationResult(
+                request_id=request_id,
+                status=VerificationStatus.UNVERIFIABLE,
+                method=VerificationMethod.NONE,
+                reason=(
+                    "Deterministic verification is not applicable for this question."
+                    if not verify_applicable
+                    else "Insufficient supported verification metadata; "
+                    "deterministic check skipped."
+                ),
+                proposed_answer=reasoning.reasoning.proposed_final_answer,
+                details={"applicable": verify_applicable, "provenance_mode": "legacy_no_ir"},
+            ),
+            None,
+            meta,
+        )
+
+    meta["verification_method"] = verify_req.check_type
+    try:
+        if isolated_worker is not None and verifier is verify_math_claim:
+            w_res = await isolated_worker.verify_legacy_isolated(verify_req)
+            verification = w_res.result
+            meta["timed_out"] = w_res.meta.timed_out
+            meta["error_code"] = w_res.meta.error_code
+        else:
+            verification = await asyncio.to_thread(verifier, verify_req)
+        updated_details = dict(verification.details)
+        updated_details.setdefault("applicable", True)
+        updated_details.setdefault("provenance_mode", "legacy_compatibility")
+        verification = verification.model_copy(update={"details": updated_details})
+    except Exception as exc:
+        logger.warning(
+            "Unexpected SymPy verification error treated as UNVERIFIABLE",
+            extra={"request_id": request_id, "error_type": type(exc).__name__},
+        )
+        meta["error_code"] = f"verification_error:{type(exc).__name__}"
+        verification = VerificationResult(
+            request_id=request_id,
+            status=VerificationStatus.UNVERIFIABLE,
+            method=VerificationMethod.NONE,
+            reason=f"Verification failed unexpectedly ({type(exc).__name__}).",
+            proposed_answer=reasoning.reasoning.proposed_final_answer,
+            details={"applicable": True, "error_code": meta["error_code"]},
+        )
+    return verification, None, meta
+
+
 class SolveOrchestrationService:
     """Coordinates Phase 2 extraction, Phase 3 reasoning, and Phase 3 SymPy verification.
 
@@ -230,6 +430,7 @@ class SolveOrchestrationService:
         extraction_service: ExtractionService,
         reasoning_service: ReasoningService,
         verifier: VerifierFn = verify_math_claim,
+        isolated_worker: IsolatedVerificationWorker | None = None,
         policy_engine: PolicyEngine | None = None,
         audit_exporter: AuditExporter | None = None,
         langfuse_hook: LangfuseTracingHook | None = None,
@@ -238,6 +439,7 @@ class SolveOrchestrationService:
         self._extraction_service = extraction_service
         self._reasoning_service = reasoning_service
         self._verifier = verifier
+        self._isolated_worker = isolated_worker
         self._policy_engine = policy_engine
         self._audit_exporter = audit_exporter
         self._langfuse_hook = langfuse_hook
@@ -413,6 +615,7 @@ class SolveOrchestrationService:
         reasoning: ReasoningResponse | None,
         verification: VerificationResult | None,
         stopped_early: bool,
+        ir_report: IRVerificationReport | None = None,
     ) -> AuditDecision | None:
         if self._policy_engine is None:
             return None
@@ -422,6 +625,7 @@ class SolveOrchestrationService:
                 "extraction": extraction,
                 "reasoning": reasoning,
                 "verification": verification,
+                "ir_report": ir_report,
                 "stopped_early": stopped_early,
             },
         )
@@ -632,47 +836,19 @@ class SolveOrchestrationService:
 
                 ver_t0 = perf_counter()
                 stage_start = ver_t0
-                # Stage A: determine applicability independently from extraction (never trust LLM "none").
-                verify_applicable = is_verification_applicable(extraction)
-                verify_req = _build_verification_request(reasoning, req_id)
-                if verify_req is None:
-                    verification = VerificationResult(
-                        request_id=req_id,
-                        status=VerificationStatus.UNVERIFIABLE,
-                        method=VerificationMethod.NONE,
-                        reason=(
-                            "Deterministic verification is not applicable for this question."
-                            if not verify_applicable
-                            else "Insufficient supported verification metadata; "
-                            "deterministic check skipped."
-                        ),
-                        proposed_answer=reasoning.reasoning.proposed_final_answer,
-                        details={"applicable": verify_applicable},
-                    )
-                else:
-                    try:
-                        verification = await asyncio.to_thread(self._verifier, verify_req)
-                        if "applicable" not in verification.details:
-                            verification = verification.model_copy(
-                                update={"details": {**verification.details, "applicable": True}}
-                            )
-                    except Exception as exc:
-                        logger.warning(
-                            "Unexpected SymPy verification error treated as UNVERIFIABLE",
-                            extra={"request_id": req_id, "error_type": type(exc).__name__},
-                        )
-                        verification = VerificationResult(
-                            request_id=req_id,
-                            status=VerificationStatus.UNVERIFIABLE,
-                            method=VerificationMethod.NONE,
-                            reason=f"Verification failed unexpectedly ({type(exc).__name__}).",
-                            proposed_answer=reasoning.reasoning.proposed_final_answer,
-                            details={"applicable": True},
-                        )
+                verification, ir_report, ver_meta = await execute_stage3_verification(
+                    extraction=extraction,
+                    reasoning=reasoning,
+                    request_id=req_id,
+                    verifier=self._verifier,
+                    isolated_worker=self._isolated_worker,
+                )
                 stages.append(
                     StageTelemetry(
                         stage="verification",
                         latency_ms=round((perf_counter() - ver_t0) * 1000.0, 2),
+                        error_code=ver_meta.get("error_code"),
+                        timeout_occurred=bool(ver_meta.get("timed_out", False)),
                     )
                 )
 
@@ -691,6 +867,7 @@ class SolveOrchestrationService:
                     reasoning=reasoning,
                     verification=verification,
                     stopped_early=False,
+                    ir_report=ir_report,
                 )
                 if audit is not None:
                     stages.append(

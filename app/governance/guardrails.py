@@ -662,6 +662,180 @@ def evaluate_mcq_consistency_guardrail(
     )
 
 
+def evaluate_premise_provenance_guardrail(
+    extraction: ExtractionResponse | None,
+    verification: VerificationResult | None,
+    *,
+    ir_report: Any | None = None,
+    ungrounded_decision: GovernanceDecision = GovernanceDecision.REVIEW,
+) -> GuardrailFinding:
+    """Evaluate premise provenance independently of answer accuracy.
+
+    - Consumes typed Stage B2 `IRVerificationReport` when provided.
+    - Detects unsupported, contradicted, uncertain, missing, and placeholder premises.
+    - Detects INVALID_DEPENDENCY / UNSUPPORTED / UNVERIFIABLE claims and unresolved conditions.
+    - Never turns missing provenance evidence into PASS on applicable math questions.
+    - Never turns an unverifiable intermediate claim into INCORRECT/BLOCK.
+    """
+    if ir_report is not None:
+        from app.verification.ir import QuestionVerificationStatus
+        from app.verification.provenance import (
+            AssumptionClassification,
+            GroundingStatus,
+            InferenceOutcomeStatus,
+        )
+
+        # 1. Check every premise grounding result.
+        bad_premises = [
+            f"{pr.premise_id}:{pr.status.value}"
+            for pr in ir_report.premise_results
+            if pr.status not in (GroundingStatus.EXACT, GroundingStatus.EQUIVALENT)
+        ]
+        if bad_premises:
+            return GuardrailFinding(
+                guardrail_name="premise_provenance",
+                passed=False,
+                recommended_decision=ungrounded_decision,
+                reason=(
+                    "One or more premises lack grounded source provenance: "
+                    f"{', '.join(bad_premises)}."
+                ),
+                metadata={"bad_premises": bad_premises, "provenance_mode": "ir"},
+            )
+
+        # 2. Check for unsupported/contradicted assumptions.
+        bad_assumptions = [
+            f"{ar.assumption_id}:{ar.classification.value}"
+            for ar in ir_report.assumption_results
+            if ar.classification
+            in (AssumptionClassification.UNSUPPORTED, AssumptionClassification.CONTRADICTED)
+        ]
+        if bad_assumptions:
+            return GuardrailFinding(
+                guardrail_name="premise_provenance",
+                passed=False,
+                recommended_decision=ungrounded_decision,
+                reason=(
+                    "One or more assumptions lack verified provenance: "
+                    f"{', '.join(bad_assumptions)}."
+                ),
+                metadata={"bad_assumptions": bad_assumptions, "provenance_mode": "ir"},
+            )
+
+        # 3. Check claim dependency/inference integrity.
+        bad_claims = [
+            f"{cr.claim_id}:{cr.status.value}"
+            for cr in ir_report.claim_results
+            if cr.status
+            in (
+                InferenceOutcomeStatus.INVALID_DEPENDENCY,
+                InferenceOutcomeStatus.UNSUPPORTED,
+                InferenceOutcomeStatus.UNVERIFIABLE,
+            )
+        ]
+        if bad_claims:
+            return GuardrailFinding(
+                guardrail_name="premise_provenance",
+                passed=False,
+                recommended_decision=ungrounded_decision,
+                reason=(
+                    "One or more claims have invalid dependencies or incomplete proof: "
+                    f"{', '.join(bad_claims)}."
+                ),
+                metadata={"bad_claims": bad_claims, "provenance_mode": "ir"},
+            )
+
+        # 4. Check unresolved conditions.
+        if ir_report.conditions_required:
+            return GuardrailFinding(
+                guardrail_name="premise_provenance",
+                passed=False,
+                recommended_decision=ungrounded_decision,
+                reason=(
+                    "Proof relies on unresolved condition(s): "
+                    f"{', '.join(ir_report.conditions_required)}."
+                ),
+                metadata={
+                    "conditions_required": list(ir_report.conditions_required),
+                    "provenance_mode": "ir",
+                },
+            )
+
+        # 5. If question_status is INCORRECT, let verification guardrail handle BLOCK;
+        #    if UNVERIFIABLE (e.g., DAG error), require REVIEW.
+        if ir_report.question_status == QuestionVerificationStatus.UNVERIFIABLE:
+            return GuardrailFinding(
+                guardrail_name="premise_provenance",
+                passed=False,
+                recommended_decision=ungrounded_decision,
+                reason=f"IR verification could not establish provenance: {ir_report.reason}",
+                metadata={"provenance_mode": "ir"},
+            )
+
+        return GuardrailFinding(
+            guardrail_name="premise_provenance",
+            passed=True,
+            recommended_decision=GovernanceDecision.PASS,
+            reason="All premises, assumptions, and claim dependencies are grounded and verified.",
+            metadata={"provenance_mode": "ir"},
+        )
+
+    # No IR report present (legacy compatibility path before Stage B4 prompts emit IR).
+    applicable = (
+        is_verification_applicable(extraction)
+        if extraction is not None
+        else (
+            True
+            if verification is None
+            else bool(verification.details.get("applicable", True))
+        )
+    )
+    if not applicable:
+        return GuardrailFinding(
+            guardrail_name="premise_provenance",
+            passed=True,
+            recommended_decision=GovernanceDecision.PASS,
+            reason="Premise provenance check not applicable for non-mathematical question.",
+            metadata={"applicable": False},
+        )
+
+    if verification is None:
+        return GuardrailFinding(
+            guardrail_name="premise_provenance",
+            passed=False,
+            recommended_decision=ungrounded_decision,
+            reason="Missing verification and provenance evidence for mathematical question.",
+            metadata={"reason_code": "missing_provenance_evidence"},
+        )
+
+    details = verification.details if isinstance(verification.details, dict) else {}
+    if details.get("premise_verified") is False:
+        return GuardrailFinding(
+            guardrail_name="premise_provenance",
+            passed=False,
+            recommended_decision=ungrounded_decision,
+            reason="Legacy verification path does not establish grounded premise provenance.",
+            metadata={"reason_code": "legacy_ungrounded_premises", "provenance_mode": "legacy"},
+        )
+
+    if verification.status == VerificationStatus.UNVERIFIABLE:
+        return GuardrailFinding(
+            guardrail_name="premise_provenance",
+            passed=False,
+            recommended_decision=ungrounded_decision,
+            reason="Verification is UNVERIFIABLE; premise provenance is not established.",
+            metadata={"reason_code": "unverified_provenance"},
+        )
+
+    return GuardrailFinding(
+        guardrail_name="premise_provenance",
+        passed=True,
+        recommended_decision=GovernanceDecision.PASS,
+        reason="Legacy compatibility mode: no IR report supplied.",
+        metadata={"provenance_mode": "legacy_compatibility"},
+    )
+
+
 def evaluate_all_solve_guardrails(
     *,
     extraction: ExtractionResponse | None,
@@ -676,6 +850,7 @@ def evaluate_all_solve_guardrails(
     findings = [evaluate_extraction_guardrail(extraction)]
     if stopped_early:
         return findings
+    ir_report = (context or {}).get("ir_report")
     findings.append(evaluate_reasoning_guardrail(reasoning))
     findings.append(
         evaluate_verification_guardrail(
@@ -687,4 +862,12 @@ def evaluate_all_solve_guardrails(
     )
     findings.append(evaluate_final_answer_coverage_guardrail(reasoning, verification))
     findings.append(evaluate_mcq_consistency_guardrail(extraction, reasoning))
+    findings.append(
+        evaluate_premise_provenance_guardrail(
+            extraction,
+            verification,
+            ir_report=ir_report,
+            ungrounded_decision=unverifiable_applicable_decision,
+        )
+    )
     return findings
