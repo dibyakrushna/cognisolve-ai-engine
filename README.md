@@ -17,16 +17,16 @@ Modular, stateless multimodal AI engine for extracting, solving, verifying, eval
 - Image validation & preprocessing (`app/extraction/image_processor.py`) for PNG, JPEG, and WebP (magic-byte check, size/dimension bounds, safe decoding, aspect-ratio-preserving auto-resize).
 - Versioned extraction prompt (`EXTRACTION_PROMPT_VERSION = "1.0.0"`), structured Pydantic v2 schemas, deterministic validation (`app/extraction/validator.py`), and shared `ExtractionService`.
 - Extraction endpoints: `POST /api/v1/extraction` and `POST /api/v1/extraction/stream` (SSE).
+- Deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) with v1 JSONL datasets, CER/WER/math/MCQ/structural/operational/streaming metrics, timestamped JSON reports, and baseline regression comparison.
 - Foundational contracts for `app/evaluation`, `app/governance`, and `app/observability`.
-- `Dockerfile`, `.dockerignore`, unit/API/stream test suites, and optional live Gemini integration test.
+- `Dockerfile`, `.dockerignore`, unit/API/stream/eval test suites, and optional live Gemini integration test.
 
 ### Planned (Not Yet Implemented)
 
 - Concrete OpenAI reasoning and solving (`app/reasoning`).
 - Deterministic SymPy and answer verification (`app/verification`).
 - Full end-to-end orchestration pipeline (`app/orchestration`).
-- Offline/runtime evaluation harness, ground-truth datasets, and DeepEval integration.
-- Production governance policies and live Langfuse tracing exporters.
+- DeepEval LLM-based metrics, production governance policies, and live Langfuse tracing exporters.
 - Future Spring Boot backend integration.
 
 ## Documentation
@@ -76,6 +76,21 @@ $env:GEMINI_API_KEY="your-gemini-api-key"
 $env:RUN_GEMINI_INTEGRATION="true"
 pytest -m integration -v
 ```
+
+### Evaluation Harness CLI (Phase 3)
+
+```powershell
+# Run deterministic evaluation against precomputed outputs (no API calls)
+python -m app.evaluation.runner --dataset evals/datasets/v1/mathematics.jsonl --predictions preds.jsonl
+
+# Compare against a baseline report
+python -m app.evaluation.runner --dataset evals/datasets/v1/mathematics.jsonl --predictions preds.jsonl --baseline path\to\baseline.json
+
+# Explicit live Gemini evaluation (opt-in; requires GEMINI_API_KEY)
+python -m app.evaluation.runner --dataset evals/datasets/v1/mathematics.jsonl --live
+```
+
+See [docs/evaluation-strategy.md](docs/evaluation-strategy.md) for dataset format, normalization rules, and metric details.
 
 ### Phase 2 Environment Variables
 

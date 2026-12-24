@@ -1,0 +1,26 @@
+version: "1.0.0"
+dataset_root: "evals/datasets/v1"
+reports_dir: "evals/reports/generated"
+
+defaults:
+  split: null
+  category: null
+  limit: null
+  regression_tolerance: 0.02
+  require_checksum_verification: false
+
+thresholds:
+  cer_max: 0.05
+  wer_max: 0.10
+  exact_match_min: 0.85
+  normalized_match_min: 0.90
+  math_operator_accuracy_min: 0.95
+  math_sign_accuracy_min: 0.98
+  mcq_option_mapping_min: 0.95
+  structural_schema_validity_min: 1.00
+  uncertainty_reporting_min: 0.90
+
+notes:
+  - "All deterministic metrics run without any LLM judge calls."
+  - "Live Gemini evaluation requires explicit --live opt-in and GEMINI_API_KEY."
+  - "Generated reports are timestamped and stored in an ignored directory."

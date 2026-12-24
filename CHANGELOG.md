@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Phase 3 — Extraction Evaluation Harness:**
+  - Versioned immutable JSONL datasets (`evals/datasets/v1/*.jsonl`) and config (`evals/configs/evaluation.yaml`).
+  - Deterministic metrics under `evals/metrics/`: CER/WER/Exact/Normalized Match, math symbol accuracy & safe AST matching, MCQ accuracy, structural/uncertainty accuracy, operational telemetry, and SSE streaming validation.
+  - Dataset & regression benchmark runners (`evals/runners/dataset_runner.py`, `evals/runners/benchmark_runner.py`) with timestamped non-overwriting JSON reports.
+  - CLI runner (`python -m app.evaluation.runner`) supporting filters, limits, precomputed predictions, baseline comparison, and opt-in `--live` execution.
+  - Updated `docs/evaluation-strategy.md`, `README.md`, and added evaluation unit tests.
 - **Phase 2 — Gemini Multimodal Extraction Engine:**
   - `GoogleGenAIGeminiProvider` using official `google-genai` SDK with async calls, timeouts, bounded transient retries, and nullable token usage metadata (`app/providers/gemini.py`).
   - Image signature validation, safe Pillow decoding, dimension bounds, and aspect-ratio-preserving auto-resizing for PNG/JPEG/WebP (`app/extraction/image_processor.py`).
