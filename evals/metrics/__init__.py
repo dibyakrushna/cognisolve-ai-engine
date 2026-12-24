@@ -1,5 +1,6 @@
 """Deterministic evaluation metrics for Cognisolve extraction (Phase 3)."""
 
+from evals.metrics.answer_accuracy import AnswerAccuracyResult, evaluate_answer_accuracy
 from evals.metrics.cer import (
     TextEvaluationResult,
     compute_cer,
@@ -28,10 +29,15 @@ from evals.metrics.structural_accuracy import (
     StructuralAccuracyResult,
     evaluate_structural_accuracy,
 )
+from evals.metrics.verification_metrics import (
+    VerificationRateMetrics,
+    compute_verification_metrics,
+)
 from evals.metrics.wer import compute_wer, tokenize_preserving_math
 
 __all__ = [
     "AggregateOperationalMetrics",
+    "AnswerAccuracyResult",
     "EXPECTED_SUCCESS_SEQUENCE",
     "ExpressionMatchResult",
     "MCQAccuracyResult",
@@ -40,11 +46,14 @@ __all__ = [
     "StreamingEvaluationResult",
     "StructuralAccuracyResult",
     "TextEvaluationResult",
+    "VerificationRateMetrics",
     "aggregate_operational_metrics",
     "compute_cer",
     "compute_exact_match",
     "compute_normalized_match",
+    "compute_verification_metrics",
     "compute_wer",
+    "evaluate_answer_accuracy",
     "evaluate_math_accuracy",
     "evaluate_mcq_accuracy",
     "evaluate_sse_stream",

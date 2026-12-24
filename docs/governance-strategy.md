@@ -5,7 +5,12 @@ Governance is intentionally separate from evaluation. Evaluation measures qualit
 ## Status
 
 - **Completed (Phase 1):** `GovernanceDecision`, `GuardrailFinding`, `PolicyCheckResult`, `AuditDecision`, `PolicyConfig`, `PolicyRuleConfig`, `QualityGateConfig`, `Guardrail`, `QualityGate`, `ConfiguredQualityGate`, and `PolicyEngine` interfaces.
-- **Planned (Phase 2+):** Concrete guardrails, rule evaluators, pipeline enforcement integration, and audit export hooks.
+- **Completed (Phase 5):** `RuntimePolicyEngine`, domain guardrails (`app/governance/guardrails.py`), and `StructuredLogAuditExporter` (`app/governance/audit.py`) enabled by default inside `SolveOrchestrationService`:
+  - SymPy `INCORRECT` → `BLOCK`
+  - SymPy `UNVERIFIABLE` when verification is applicable → `REVIEW`
+  - Verification not applicable (`suggested_check_type == "none"`) → does **not** automatically trigger `REVIEW`
+  - Precedence: `BLOCK` > `REVIEW` > `PASS`
+  - Phase 4 SSE event contracts (`SolveEventName`) remain unchanged (no `governance_completed` event added).
 
 ## Release Decisions
 

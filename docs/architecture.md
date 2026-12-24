@@ -8,9 +8,8 @@ User management, authentication, billing, mobile app logic, and persistent stora
 
 ## Current Status vs Target Architecture
 
-- **Completed (Phases 1–4):** Project skeleton, config, logging/redaction, error handling, `/health`, `/ready`, isolated `GoogleGenAIGeminiProvider` and `OpenAIReasoningProvider` (both lifespan-managed), image validation/preprocessing (PNG/JPEG/WebP, EXIF transposition, auto-resize), structured extraction (`POST /api/v1/extraction` + early SSE `POST /api/v1/extraction/stream`), single-call structured OpenAI reasoning (`POST /api/v1/reasoning`), safe AST-allowlisted SymPy verification (`POST /api/v1/verify`), end-to-end orchestration (`POST /api/v1/solve` + sequenced SSE `POST /api/v1/solve/stream`), and foundational contracts for evaluation, governance, and observability.
-- **Early Phase 5 Foundation:** Deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) using schema-validated JSONL datasets and metrics (no live fixtures, DeepEval, or answer-correctness evaluation yet).
-- **Planned (Phase 5–6):** Live DeepEval/Langfuse exporters, runtime governance policy engines, answer-correctness evaluation, and Spring Boot integration.
+- **Completed (Phases 1–5):** Project skeleton, config, logging/redaction, error handling, `/health`, `/ready`, isolated `GoogleGenAIGeminiProvider` and `OpenAIReasoningProvider` (both lifespan-managed), image validation/preprocessing (PNG/JPEG/WebP, EXIF transposition, auto-resize), structured extraction (`POST /api/v1/extraction` + early SSE `POST /api/v1/extraction/stream`), single-call structured OpenAI reasoning (`POST /api/v1/reasoning`), safe AST-allowlisted SymPy verification (`POST /api/v1/verify`), end-to-end orchestration (`POST /api/v1/solve` + sequenced SSE `POST /api/v1/solve/stream` unchanged), default runtime governance (`RuntimePolicyEngine`, guardrails, redacted audit export), stateless `PipelineTelemetry` & `ConfiguredCostTracker`, optional lazy DeepEval/Langfuse adapters, and deterministic evaluation harness (`evals/`).
+- **Planned (Phase 6):** Separate Spring Boot backend integration, production hardening, load testing, and container deployment checks.
 
 ## Planned Pipeline Flow
 
@@ -39,9 +38,9 @@ flowchart LR
 | `app/reasoning` | Structured question solving & explanation (OpenAI, single call) | Phase 3 complete |
 | `app/verification` | Deterministic math verification (SymPy, AST allowlist) | Phase 3 complete |
 | `app/orchestration` | Stage coordination, early stop on uncertain OCR, and sequenced SSE | Phase 4 complete |
-| `app/evaluation` & `evals/` | Evaluation contracts and early extraction harness | Contracts (Phase 1) + extraction harness foundation (Phase 5 scope) |
-| `app/governance` | Policy engine, guardrails, quality gates, audit decisions | Contracts only (Phase 1; runtime rollout Phase 5) |
-| `app/observability` | Trace context, correlation IDs, latency, tokens, cost, Langfuse hook | Contracts only (Phase 1; live exporters Phase 5) |
+| `app/evaluation` & `evals/` | Evaluation contracts, extraction/solve metrics, regression CLI, optional DeepEval adapter | Phase 5 complete (real fixtures optional) |
+| `app/governance` | `RuntimePolicyEngine`, domain guardrails, `StructuredLogAuditExporter` (default enabled) | Phase 5 complete |
+| `app/observability` | `TraceContext`, `PipelineTelemetry`, `ConfiguredCostTracker`, optional `LangfuseAdapter` | Phase 5 complete |
 
 ## Key Engineering Principles
 

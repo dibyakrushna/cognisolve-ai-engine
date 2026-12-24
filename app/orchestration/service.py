@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
@@ -9,7 +10,12 @@ from app.core.exceptions import AppError
 from app.core.logging import get_logger
 from app.extraction.schemas import ExtractionResponse
 from app.extraction.service import ExtractionService
+from app.governance.audit import AuditExporter
+from app.governance.interfaces import PolicyEngine
+from app.governance.schemas import AuditDecision, GovernanceDecision
 from app.observability.context import TraceContext, get_correlation_id, trace_scope
+from app.observability.langfuse_hook import LangfuseTracingHook
+from app.observability.telemetry import PipelineTelemetry, StageTelemetry
 from app.orchestration.schemas import SolveResponse, SolveUsageSummary
 from app.reasoning.schemas import ReasoningResponse, SolutionStatus
 from app.reasoning.service import ReasoningService
@@ -122,10 +128,44 @@ class SolveOrchestrationService:
         extraction_service: ExtractionService,
         reasoning_service: ReasoningService,
         verifier: VerifierFn = verify_math_claim,
+        policy_engine: PolicyEngine | None = None,
+        audit_exporter: AuditExporter | None = None,
+        langfuse_hook: LangfuseTracingHook | None = None,
     ) -> None:
         self._extraction_service = extraction_service
         self._reasoning_service = reasoning_service
         self._verifier = verifier
+        self._policy_engine = policy_engine
+        self._audit_exporter = audit_exporter
+        self._langfuse_hook = langfuse_hook
+
+    async def _run_governance(
+        self,
+        *,
+        request_id: str,
+        extraction: ExtractionResponse | None,
+        reasoning: ReasoningResponse | None,
+        verification: VerificationResult | None,
+        stopped_early: bool,
+    ) -> AuditDecision | None:
+        if self._policy_engine is None:
+            return None
+        check = await self._policy_engine.evaluate_policy(
+            content=(reasoning.reasoning.proposed_final_answer or "") if reasoning else "",
+            context={
+                "extraction": extraction,
+                "reasoning": reasoning,
+                "verification": verification,
+                "stopped_early": stopped_early,
+            },
+        )
+        audit = await self._policy_engine.execute_policy(
+            check_result=check,
+            correlation_id=request_id,
+        )
+        if self._audit_exporter is not None:
+            await self._audit_exporter.export(audit)
+        return audit
 
     async def solve(
         self,
@@ -179,6 +219,8 @@ class SolveOrchestrationService:
             return await is_disconnected()
 
         with trace_scope(trace_ctx):
+            pipeline_start = perf_counter()
+            stages: list[StageTelemetry] = []
             yield _next_event(SolveEventName.STARTED, {"stage": "started"})
 
             try:
@@ -187,9 +229,24 @@ class SolveOrchestrationService:
                     return
                 current_stage = "extraction"
                 yield _next_event(SolveEventName.EXTRACTION_STARTED, {"stage": "extraction"})
+                ext_t0 = perf_counter()
                 extraction = await self._extraction_service.extract(
                     image_bytes=image_bytes,
                     request_id=req_id,
+                )
+                ext_ms = round((perf_counter() - ext_t0) * 1000.0, 2)
+                stages.append(
+                    StageTelemetry(
+                        stage="extraction",
+                        provider=extraction.usage.provider,
+                        model=extraction.usage.model,
+                        prompt_version=extraction.usage.prompt_version,
+                        latency_ms=extraction.usage.latency_ms or ext_ms,
+                        input_tokens=extraction.usage.input_tokens,
+                        output_tokens=extraction.usage.output_tokens,
+                        total_tokens=extraction.usage.total_tokens,
+                        retry_count=extraction.usage.retry_count,
+                    )
                 )
                 if await _client_gone():
                     return
@@ -207,6 +264,36 @@ class SolveOrchestrationService:
                 )
                 if should_stop_early:
                     reasons = _extraction_review_reasons(extraction)
+                    gov_t0 = perf_counter()
+                    audit = await self._run_governance(
+                        request_id=req_id,
+                        extraction=extraction,
+                        reasoning=None,
+                        verification=None,
+                        stopped_early=True,
+                    )
+                    if audit is not None:
+                        stages.append(
+                            StageTelemetry(
+                                stage="governance",
+                                latency_ms=round((perf_counter() - gov_t0) * 1000.0, 2),
+                            )
+                        )
+                    telemetry = PipelineTelemetry(
+                        request_id=req_id,
+                        correlation_id=req_id,
+                        trace_id=trace_ctx.trace_id,
+                        total_latency_ms=round((perf_counter() - pipeline_start) * 1000.0, 2),
+                        stages=stages,
+                        governance_decision=audit.decision.value if audit else None,
+                        policy_version=audit.policy_version if audit else None,
+                    )
+                    if self._langfuse_hook is not None and self._langfuse_hook.is_enabled():
+                        await self._langfuse_hook.record_span(
+                            context=trace_ctx,
+                            name="solve_early_stop",
+                            metadata={"governance_decision": telemetry.governance_decision},
+                        )
                     response = SolveResponse(
                         request_id=req_id,
                         status="needs_review",
@@ -214,6 +301,8 @@ class SolveOrchestrationService:
                         extraction=extraction,
                         reasoning=None,
                         verification=None,
+                        governance=audit,
+                        telemetry=telemetry,
                         review_reasons=reasons,
                         usage=_build_usage_summary(extraction, None),
                     )
@@ -228,9 +317,24 @@ class SolveOrchestrationService:
                     return
                 current_stage = "reasoning"
                 yield _next_event(SolveEventName.REASONING_STARTED, {"stage": "reasoning"})
+                reas_t0 = perf_counter()
                 reasoning = await self._reasoning_service.solve(
                     extraction=extraction.extraction,
                     request_id=req_id,
+                )
+                reas_ms = round((perf_counter() - reas_t0) * 1000.0, 2)
+                stages.append(
+                    StageTelemetry(
+                        stage="reasoning",
+                        provider=reasoning.usage.provider,
+                        model=reasoning.usage.model,
+                        prompt_version=reasoning.usage.prompt_version,
+                        latency_ms=reasoning.usage.latency_ms or reas_ms,
+                        input_tokens=reasoning.usage.input_tokens,
+                        output_tokens=reasoning.usage.output_tokens,
+                        total_tokens=reasoning.usage.total_tokens,
+                        retry_count=reasoning.usage.retry_count,
+                    )
                 )
                 if await _client_gone():
                     return
@@ -245,6 +349,9 @@ class SolveOrchestrationService:
                 current_stage = "verification"
                 yield _next_event(SolveEventName.VERIFICATION_STARTED, {"stage": "verification"})
 
+                ver_t0 = perf_counter()
+                check_type = reasoning.reasoning.verification_metadata.suggested_check_type
+                verify_applicable = check_type != "none"
                 verify_req = _build_verification_request(reasoning, req_id)
                 if verify_req is None:
                     verification = VerificationResult(
@@ -252,14 +359,21 @@ class SolveOrchestrationService:
                         status=VerificationStatus.UNVERIFIABLE,
                         method=VerificationMethod.NONE,
                         reason=(
-                            "Insufficient supported verification metadata; "
+                            "Deterministic verification is not applicable for this question."
+                            if not verify_applicable
+                            else "Insufficient supported verification metadata; "
                             "deterministic check skipped."
                         ),
                         proposed_answer=reasoning.reasoning.proposed_final_answer,
+                        details={"applicable": verify_applicable},
                     )
                 else:
                     try:
                         verification = await asyncio.to_thread(self._verifier, verify_req)
+                        if "applicable" not in verification.details:
+                            verification = verification.model_copy(
+                                update={"details": {**verification.details, "applicable": True}}
+                            )
                     except Exception as exc:
                         logger.warning(
                             "Unexpected SymPy verification error treated as UNVERIFIABLE",
@@ -271,7 +385,14 @@ class SolveOrchestrationService:
                             method=VerificationMethod.NONE,
                             reason=f"Verification failed unexpectedly ({type(exc).__name__}).",
                             proposed_answer=reasoning.reasoning.proposed_final_answer,
+                            details={"applicable": True},
                         )
+                stages.append(
+                    StageTelemetry(
+                        stage="verification",
+                        latency_ms=round((perf_counter() - ver_t0) * 1000.0, 2),
+                    )
+                )
 
                 if await _client_gone():
                     return
@@ -279,6 +400,23 @@ class SolveOrchestrationService:
                     SolveEventName.VERIFICATION_COMPLETED,
                     verification.model_dump(mode="json"),
                 )
+
+                # Stage 4: Runtime Governance (no SSE event added; Phase 4 contract preserved)
+                gov_t0 = perf_counter()
+                audit = await self._run_governance(
+                    request_id=req_id,
+                    extraction=extraction,
+                    reasoning=reasoning,
+                    verification=verification,
+                    stopped_early=False,
+                )
+                if audit is not None:
+                    stages.append(
+                        StageTelemetry(
+                            stage="governance",
+                            latency_ms=round((perf_counter() - gov_t0) * 1000.0, 2),
+                        )
+                    )
 
                 review_reasons: list[str] = []
                 if reasoning.solution_status != SolutionStatus.SOLVED:
@@ -289,8 +427,34 @@ class SolveOrchestrationService:
                     review_reasons.append(
                         "Deterministic SymPy verification returned INCORRECT."
                     )
+                if audit is not None and audit.decision != GovernanceDecision.PASS:
+                    for reason in audit.reasons:
+                        if reason not in review_reasons:
+                            review_reasons.append(reason)
 
-                final_status = "needs_review" if review_reasons else "completed"
+                if audit is not None:
+                    final_status = (
+                        "completed" if audit.decision == GovernanceDecision.PASS else "needs_review"
+                    )
+                else:
+                    final_status = "needs_review" if review_reasons else "completed"
+
+                telemetry = PipelineTelemetry(
+                    request_id=req_id,
+                    correlation_id=req_id,
+                    trace_id=trace_ctx.trace_id,
+                    total_latency_ms=round((perf_counter() - pipeline_start) * 1000.0, 2),
+                    stages=stages,
+                    governance_decision=audit.decision.value if audit else None,
+                    policy_version=audit.policy_version if audit else None,
+                )
+                if self._langfuse_hook is not None and self._langfuse_hook.is_enabled():
+                    await self._langfuse_hook.record_span(
+                        context=trace_ctx,
+                        name="solve_completed",
+                        metadata={"governance_decision": telemetry.governance_decision},
+                    )
+
                 response = SolveResponse(
                     request_id=req_id,
                     status=final_status,
@@ -298,6 +462,8 @@ class SolveOrchestrationService:
                     extraction=extraction,
                     reasoning=reasoning,
                     verification=verification,
+                    governance=audit,
+                    telemetry=telemetry,
                     review_reasons=review_reasons,
                     usage=_build_usage_summary(extraction, reasoning),
                 )

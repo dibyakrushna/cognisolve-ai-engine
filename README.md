@@ -6,7 +6,7 @@ Modular, stateless multimodal AI engine for extracting, solving, verifying, eval
 
 ## Status: Completed vs Planned
 
-### Completed (Phases 1–4)
+### Completed (Phases 1–5)
 
 - Project conventions and documentation: [AGENTS.md](AGENTS.md), [GEMINI.md](GEMINI.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and [`docs/`](docs/architecture.md).
 - FastAPI foundation with lifespan support, correlation ID middleware (`X-Correlation-ID`), `GET /health`, and `GET /ready`.
@@ -18,15 +18,15 @@ Modular, stateless multimodal AI engine for extracting, solving, verifying, eval
 - Versioned extraction prompt (`1.0.0`), structured Pydantic v2 schemas, deterministic validation, and extraction endpoints: `POST /api/v1/extraction` and extraction-only SSE `POST /api/v1/extraction/stream`.
 - Single-call structured OpenAI reasoning (`app/reasoning/`, prompt `1.0.0`, `POST /api/v1/reasoning`) that explicitly reports `deterministic_verified: false` / `verification_status: "not_verified"`.
 - Independent AST-allowlisted, resource-bounded SymPy deterministic verifier (`app/verification/`, `POST /api/v1/verify`) returning `VERIFIED`, `INCORRECT`, or `UNVERIFIABLE`.
-- End-to-end stateless orchestration (`app/orchestration/`, `POST /api/v1/solve`, and sequenced SSE `POST /api/v1/solve/stream`) reusing existing services, stopping early before OpenAI on invalid/uncertain extraction, and aggregating only known token counts.
-- Early Phase 5 evaluation foundation: deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) with v1 JSONL dataset schemas, CER/WER/math/MCQ/structural/operational/streaming metrics, timestamped JSON reports, and baseline regression comparison.
-- Foundational contracts only (not yet live runtime engines/exporters) for `app/evaluation`, `app/governance`, and `app/observability`.
-- `Dockerfile`, `.dockerignore`, unit/API/stream/eval/verifier/orchestration test suites (`137 passed, 2 deselected` integration), and optional live Gemini/OpenAI integration tests.
+- End-to-end stateless orchestration (`app/orchestration/`, `POST /api/v1/solve`, and sequenced SSE `POST /api/v1/solve/stream` with Phase 4 SSE contract preserved unchanged) stopping early before OpenAI on invalid/uncertain extraction and aggregating only known token counts.
+- Default runtime governance (`app/governance/engine.py`, `guardrails.py`, `audit.py`): `BLOCK` on SymPy `INCORRECT`, `REVIEW` on applicable `UNVERIFIABLE`, no automatic `REVIEW` when verification is not applicable, and redacted structured-log audit export.
+- Stateless observability runtime (`app/observability/telemetry.py`, `cost.py`, `langfuse_adapter.py`): per-request `PipelineTelemetry`, pricing-config-driven `ConfiguredCostTracker` (`None` when unpriced), and optional lazy-import Langfuse adapter.
+- Deterministic evaluation harness (`evals/`, `app/evaluation/runner.py`, optional lazy `DeepEvalAdapter`) with extraction, answer-accuracy, and SymPy verification metrics plus `--fail-on-regression`.
+- `Dockerfile`, `.dockerignore`, unit/API/stream/eval/verifier/orchestration/governance/observability test suites (`153 passed, 2 deselected` integration), and optional live Gemini/OpenAI integration tests.
 
 ### Planned (Not Yet Implemented)
 
-- **Phase 5:** Real screenshot fixtures, answer-correctness evaluation, DeepEval LLM-based metrics, live governance policy engines, and Langfuse tracing exporters.
-- **Phase 6:** Future Spring Boot backend integration.
+- **Phase 6:** Future Spring Boot backend integration, production hardening, and load testing.
 
 ## Documentation
 

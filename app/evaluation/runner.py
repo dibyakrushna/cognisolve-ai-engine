@@ -62,6 +62,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Verify SHA-256 checksums for referenced image files.",
     )
     parser.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="Exit with code 1 when baseline comparison detects regressions.",
+    )
+    parser.add_argument(
         "--live",
         action="store_true",
         help="Explicit opt-in to execute live Gemini API calls (requires GEMINI_API_KEY).",
@@ -151,15 +156,20 @@ def main(argv: list[str] | None = None) -> int:
         errors=errors,
     )
 
+    has_regressions = False
     if args.baseline:
         baseline_report = load_report(Path(args.baseline))
         comparison = compare_reports(baseline_report, report, tolerance=args.tolerance)
         report.regression_comparison = comparison.model_dump(mode="json")
+        has_regressions = comparison.has_regressions
 
     saved_path = save_report(report, Path(args.output_dir))
     print(f"Evaluation complete: {report.evaluation_id}")
     print(f"Samples: {report.sample_count} (success={report.success_count}, failed={report.failure_count})")
     print(f"Report saved to: {saved_path}")
+    if args.fail_on_regression and has_regressions:
+        print("Regressions detected against baseline report.")
+        return 1
     return 0
 
 

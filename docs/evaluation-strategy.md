@@ -5,10 +5,8 @@ Evaluation is a first-class architectural component in `cognisolve-ai-engine` an
 ## Status
 
 - **Completed (Phase 1):** Pydantic contracts (`EvaluationConfig`, `DatasetSample`, `MetricResult`, `EvaluationResult`, `RegressionSummary`) and abstract interfaces (`Metric`, `Evaluator`, `DatasetLoader`, `RegressionEvaluator`, `DeepEvalAdapterHook`).
-- **Completed (Early Phase 5 Foundation):** Deterministic extraction evaluation harness under `evals/` with versioned JSONL dataset schemas, text/math/MCQ/structural/operational/streaming metrics, regression comparison runner, timestamped JSON reports, and CLI runner (`python -m app.evaluation.runner`).
-- **Planned (Roadmap Alignment):**
-  - **Phase 3:** OpenAI reasoning and deterministic SymPy verification.
-  - **Phase 5:** Real screenshot fixtures, answer-correctness evaluation, optional DeepEval LLM-based metrics, live governance policy engines, and optional Langfuse tracing exporters.
+- **Completed (Phase 5):** Deterministic extraction & solve evaluation harness under `evals/` (`cer`, `wer`, `math_accuracy`, `mcq_accuracy`, `structural_accuracy`, `operational_metrics`, `streaming_metrics`, `answer_accuracy`, `verification_metrics`, `solve_runner`), regression CLI with `--fail-on-regression` (`python -m app.evaluation.runner`), and optional lazy-import `DeepEvalAdapter`.
+- **Operational Follow-up:** Supply real screenshot fixtures and live credentials for production benchmarks; optional `deepeval` dependency is not installed by default.
 
 ## Dataset Format (`evals/datasets/v1/*.jsonl`)
 

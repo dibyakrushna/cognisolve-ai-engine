@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.extraction.schemas import ExtractionResponse, ExtractionUsageMetadata
+from app.governance.schemas import AuditDecision
+from app.observability.telemetry import PipelineTelemetry
 from app.reasoning.schemas import ReasoningResponse, ReasoningUsageMetadata
 from app.verification.schemas import VerificationResult
 
@@ -28,5 +30,7 @@ class SolveResponse(BaseModel):
     extraction: ExtractionResponse
     reasoning: ReasoningResponse | None = None
     verification: VerificationResult | None = None
+    governance: AuditDecision | None = None
+    telemetry: PipelineTelemetry | None = None
     review_reasons: list[str] = Field(default_factory=list)
     usage: SolveUsageSummary

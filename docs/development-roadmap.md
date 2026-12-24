@@ -35,13 +35,13 @@ This roadmap clearly distinguishes completed work from planned phases. Do not be
 - [x] Cancellation, timeout, client-disconnect, and error event handling across the full pipeline
 - [x] Full-pipeline streaming serialization, ordering, and REST parity tests (`POST /api/v1/solve` and `POST /api/v1/solve/stream`)
 
-## Phase 5 — Evaluation, Governance & Observability Rollout (Planned)
+## Phase 5 — Evaluation, Governance & Observability Rollout (Completed)
 
-- [x] *Early extraction evaluation foundation:* Deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) with v1 JSONL dataset schemas, CER/WER/math/MCQ/structural/operational/streaming metrics, and baseline comparison runner
-- [ ] Real screenshot fixtures, full ground-truth datasets, and answer-correctness regression runner
-- [ ] Optional DeepEval adapter for LLM-based metrics
-- [ ] Policy engine implementations and audit decision export
-- [ ] Optional Langfuse trace/cost exporter (credentials remain optional)
+- [x] Deterministic extraction & solve evaluation harness (`evals/`, `app/evaluation/runner.py`) with v1 JSONL dataset schemas, answer/verification metrics, `--fail-on-regression` exit code, and baseline comparison runner
+- [x] Optional lazy-import DeepEval adapter (`app/evaluation/deepeval_adapter.py`) — never mandatory
+- [x] Concrete runtime `RuntimePolicyEngine` (`app/governance/engine.py`), domain guardrails (`app/governance/guardrails.py`), and `StructuredLogAuditExporter` (`app/governance/audit.py`), enabled by default inside `SolveOrchestrationService` (`INCORRECT` → `BLOCK`, applicable `UNVERIFIABLE` → `REVIEW`, non-applicable → no automatic `REVIEW`, Phase 4 SSE events unchanged)
+- [x] Stateless `PipelineTelemetry`, pricing-config-driven `ConfiguredCostTracker`, and optional lazy-import `LangfuseAdapter` (`app/observability/`)
+- [ ] *Operational follow-up:* Supply real screenshot fixtures & live credentials when running production benchmarks / live Langfuse or DeepEval integrations
 
 ## Phase 6 — Service Integration (Future External Scope)
 

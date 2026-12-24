@@ -76,8 +76,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version=resolved_settings.app_version,
         description=(
             "Cognisolve AI Question Solver Engine microservice "
-            "(Phase 1 foundation, Phase 2 Gemini extraction, Phase 3 OpenAI reasoning & "
-            "SymPy verification, and Phase 4 orchestration with sequenced SSE streaming complete)."
+            "(Phases 1–5 complete: foundation, Gemini extraction, OpenAI reasoning & "
+            "SymPy verification, orchestration with sequenced SSE streaming, and "
+            "runtime governance/observability/evaluation rollout)."
         ),
         lifespan=lifespan,
     )

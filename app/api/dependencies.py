@@ -8,8 +8,11 @@ from app.core.config import Settings, get_settings
 from app.evaluation.config import EvaluationConfig
 from app.extraction.image_processor import ImageProcessingConfig
 from app.extraction.service import ExtractionService
+from app.governance.audit import AuditExporter, StructuredLogAuditExporter
 from app.governance.config import PolicyConfig, QualityGateConfig
-from app.governance.interfaces import ConfiguredQualityGate, QualityGate
+from app.governance.engine import RuntimePolicyEngine
+from app.governance.interfaces import ConfiguredQualityGate, PolicyEngine, QualityGate
+from app.observability.langfuse_adapter import LangfuseAdapter
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
 from app.orchestration.service import SolveOrchestrationService
 from app.providers.gemini import GeminiProvider
@@ -54,8 +57,29 @@ def provide_quality_gate(
     return ConfiguredQualityGate(policy_config)
 
 
-def provide_langfuse_hook() -> LangfuseTracingHook:
-    """Provide the default no-op Langfuse hook (Phase 1)."""
+def provide_policy_engine(
+    policy_config: Annotated[PolicyConfig, Depends(provide_policy_config)],
+) -> PolicyEngine:
+    """Provide default runtime PolicyEngine (enabled by default in Phase 5)."""
+    return RuntimePolicyEngine(policy_config)
+
+
+def provide_audit_exporter() -> AuditExporter:
+    """Provide stateless redacted structured-log audit exporter."""
+    return StructuredLogAuditExporter()
+
+
+def provide_langfuse_hook(settings: SettingsDep) -> LangfuseTracingHook:
+    """Provide optional Langfuse adapter when enabled, else NoOpLangfuseHook."""
+    if settings.langfuse_enabled and settings.has_langfuse_credentials:
+        assert settings.langfuse_public_key is not None
+        assert settings.langfuse_secret_key is not None
+        return LangfuseAdapter(
+            enabled=True,
+            public_key=settings.langfuse_public_key.get_secret_value(),
+            secret_key=settings.langfuse_secret_key.get_secret_value(),
+            host=settings.langfuse_host,
+        )
     return NoOpLangfuseHook()
 
 
@@ -111,9 +135,15 @@ def provide_reasoning_service(
 def provide_solve_service(
     extraction_service: Annotated[ExtractionService, Depends(provide_extraction_service)],
     reasoning_service: Annotated[ReasoningService, Depends(provide_reasoning_service)],
+    policy_engine: Annotated[PolicyEngine, Depends(provide_policy_engine)],
+    audit_exporter: Annotated[AuditExporter, Depends(provide_audit_exporter)],
+    langfuse_hook: Annotated[LangfuseTracingHook, Depends(provide_langfuse_hook)],
 ) -> SolveOrchestrationService:
-    """Provide stateless SolveOrchestrationService reusing existing Phase 2/3 services."""
+    """Provide stateless SolveOrchestrationService with default runtime governance enabled."""
     return SolveOrchestrationService(
         extraction_service=extraction_service,
         reasoning_service=reasoning_service,
+        policy_engine=policy_engine,
+        audit_exporter=audit_exporter,
+        langfuse_hook=langfuse_hook,
     )

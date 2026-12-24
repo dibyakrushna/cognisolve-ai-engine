@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Phase 5 — Evaluation, Governance & Observability Rollout:**
+  - Implemented `RuntimePolicyEngine`, domain guardrails (`app/governance/guardrails.py`), and `StructuredLogAuditExporter` (`app/governance/audit.py`), enabled by default inside `SolveOrchestrationService` (`INCORRECT` → `BLOCK`, applicable `UNVERIFIABLE` → `REVIEW`, non-applicable → no automatic `REVIEW`).
+  - Added stateless `PipelineTelemetry`, `StageTelemetry`, pricing-config-driven `ConfiguredCostTracker`, and optional lazy-import `LangfuseAdapter` (`app/observability/`).
+  - Added `evals/metrics/answer_accuracy.py`, `evals/metrics/verification_metrics.py`, `evals/runners/solve_runner.py`, optional lazy-import `DeepEvalAdapter`, and `--fail-on-regression` exit code in `app/evaluation/runner.py`.
+  - Preserved Phase 4 `SolveStreamEvent` / `SolveEventName` contracts unchanged (no `governance_completed` event added); added optional `governance` and `telemetry` fields to `SolveResponse`.
+  - Added Phase 5 tests (`153 passed, 2 deselected`).
+  - Updated `docs/development-roadmap.md`, `docs/architecture.md`, `docs/governance-strategy.md`, `docs/evaluation-strategy.md`, and `README.md`.
 - **Phase 4 — Orchestration & SSE Streaming:**
   - Added `SolveEventName`, `TERMINAL_SOLVE_EVENTS`, and `SolveStreamEvent` with monotonic `sequence` numbering in `app/schemas/streaming.py` (preserving Phase 2 `ExtractionStreamEvent` unchanged).
   - Implemented stateless `SolveOrchestrationService`, `SolveResponse`, and `SolveUsageSummary` under `app/orchestration/` reusing `ExtractionService`, `ReasoningService`, and `verify_math_claim`.

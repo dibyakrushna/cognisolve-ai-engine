@@ -137,8 +137,22 @@ async def test_solve_rest_and_sse_parity() -> None:
     assert events[-1].event == SolveEventName.COMPLETED
     assert events[-1].data["verification"]["status"] == "VERIFIED"
     assert events[-1].data["usage"]["total_tokens"] == 340
-    # Strip latency_ms (wall-clock non-deterministic if absent) — here stubbed identically.
-    assert events[-1].data == rest_resp.json()
+    # Compare all deterministic fields identically; exclude per-request IDs, timestamps,
+    # and live wall-clock latency measurements that naturally differ across two HTTP calls.
+    sse_data = dict(events[-1].data)
+    rest_data = dict(rest_resp.json())
+    sse_gov = sse_data.pop("governance")
+    rest_gov = rest_data.pop("governance")
+    sse_tel = sse_data.pop("telemetry")
+    rest_tel = rest_data.pop("telemetry")
+
+    assert sse_data == rest_data
+    assert sse_gov["decision"] == rest_gov["decision"] == "PASS"
+    assert sse_gov["policy_version"] == rest_gov["policy_version"]
+    assert sse_gov["reasons"] == rest_gov["reasons"]
+    assert sse_gov["findings"] == rest_gov["findings"]
+    assert sse_tel["governance_decision"] == rest_tel["governance_decision"] == "PASS"
+    assert [s["stage"] for s in sse_tel["stages"]] == [s["stage"] for s in rest_tel["stages"]]
 
 
 async def test_solve_api_missing_openai_key_returns_503() -> None:
