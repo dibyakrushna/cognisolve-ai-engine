@@ -5,7 +5,7 @@ from io import BytesIO
 import warnings
 
 from fastapi import status
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.exceptions import ImageValidationError
 from app.extraction.schemas import ImageMetadata
@@ -96,7 +96,7 @@ def validate_and_preprocess_image(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
         )
 
-    Image.MAX_IMAGE_PIXELS = cfg.max_width * cfg.max_height
+    max_pixels = cfg.max_width * cfg.max_height
 
     try:
         with warnings.catch_warnings():
@@ -109,8 +109,28 @@ def validate_and_preprocess_image(
                         error_code="IMAGE_SIGNATURE_MISMATCH",
                         status_code=status.HTTP_400_BAD_REQUEST,
                     )
+
+                raw_w, raw_h = img.size
+                if raw_w < cfg.min_dimension or raw_h < cfg.min_dimension:
+                    raise ImageValidationError(
+                        f"Image dimensions ({raw_w}x{raw_h}) are below the minimum "
+                        f"of {cfg.min_dimension}px.",
+                        error_code="IMAGE_DIMENSIONS_TOO_SMALL",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+                if raw_w > cfg.max_width or raw_h > cfg.max_height or (raw_w * raw_h) > max_pixels:
+                    raise ImageValidationError(
+                        f"Image dimensions ({raw_w}x{raw_h}) exceed maximum allowed "
+                        f"{cfg.max_width}x{cfg.max_height}px.",
+                        error_code="IMAGE_DIMENSIONS_TOO_LARGE",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+
                 img.load()
-                orig_w, orig_h = img.size
+                oriented = ImageOps.exif_transpose(img)
+                if oriented is None:
+                    oriented = img
+                orig_w, orig_h = oriented.size
 
                 if orig_w < cfg.min_dimension or orig_h < cfg.min_dimension:
                     raise ImageValidationError(
@@ -120,7 +140,11 @@ def validate_and_preprocess_image(
                         status_code=status.HTTP_400_BAD_REQUEST,
                     )
 
-                if orig_w > cfg.max_width or orig_h > cfg.max_height:
+                if (
+                    orig_w > cfg.max_width
+                    or orig_h > cfg.max_height
+                    or (orig_w * orig_h) > max_pixels
+                ):
                     raise ImageValidationError(
                         f"Image dimensions ({orig_w}x{orig_h}) exceed maximum allowed "
                         f"{cfg.max_width}x{cfg.max_height}px.",
@@ -138,9 +162,11 @@ def validate_and_preprocess_image(
                     scale = cfg.resize_max_dimension / float(max_side)
                     proc_w = max(1, round(orig_w * scale))
                     proc_h = max(1, round(orig_h * scale))
-                    resized = img.resize((proc_w, proc_h), Image.Resampling.LANCZOS)
+                    resized = oriented.resize((proc_w, proc_h), Image.Resampling.LANCZOS)
                     output_bytes = _save_image_high_quality(resized, sig_format)
                     was_resized = True
+                elif oriented is not img:
+                    output_bytes = _save_image_high_quality(oriented, sig_format)
     except ImageValidationError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:

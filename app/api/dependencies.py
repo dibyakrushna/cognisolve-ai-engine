@@ -11,7 +11,7 @@ from app.extraction.service import ExtractionService
 from app.governance.config import PolicyConfig, QualityGateConfig
 from app.governance.interfaces import ConfiguredQualityGate, QualityGate
 from app.observability.langfuse_hook import LangfuseTracingHook, NoOpLangfuseHook
-from app.providers.gemini import GeminiProvider, GoogleGenAIGeminiProvider
+from app.providers.gemini import GeminiProvider
 from app.providers.openai import OpenAIProvider
 
 
@@ -57,19 +57,9 @@ def provide_langfuse_hook() -> LangfuseTracingHook:
     return NoOpLangfuseHook()
 
 
-def provide_gemini_provider(settings: SettingsDep) -> GeminiProvider | None:
-    """Provide configured GoogleGenAIGeminiProvider when GEMINI_API_KEY is set."""
-    if not settings.has_gemini_key:
-        return None
-    assert settings.gemini_api_key is not None
-    return GoogleGenAIGeminiProvider(
-        api_key=settings.gemini_api_key.get_secret_value(),
-        model=settings.gemini_model,
-        timeout_seconds=settings.gemini_timeout_seconds,
-        max_retries=settings.gemini_max_retries,
-        retry_base_delay_seconds=settings.gemini_retry_base_delay_seconds,
-        temperature=settings.gemini_temperature,
-    )
+def provide_gemini_provider(request: Request) -> GeminiProvider | None:
+    """Return the lifespan-managed GeminiProvider instance from app state."""
+    return getattr(request.app.state, "gemini_provider", None)
 
 
 def provide_image_processing_config(settings: SettingsDep) -> ImageProcessingConfig:

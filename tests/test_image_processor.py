@@ -85,3 +85,46 @@ def test_corrupt_image_with_valid_signature_rejected() -> None:
     with pytest.raises(ImageValidationError) as exc:
         validate_and_preprocess_image(fake_png)
     assert exc.value.error_code == "CORRUPT_IMAGE"
+
+
+def test_webp_resize_preserves_aspect_ratio_and_does_not_mutate_global_max_pixels() -> None:
+    before = Image.MAX_IMAGE_PIXELS
+    raw = _make_image_bytes("WEBP", (1200, 600))
+    cfg = ImageProcessingConfig(resize_max_dimension=600, enable_auto_resize=True)
+    processed = validate_and_preprocess_image(raw, cfg)
+    assert processed.metadata.original_format == "webp"
+    assert processed.metadata.was_resized is True
+    assert processed.metadata.processed_width == 600
+    assert processed.metadata.processed_height == 300
+    assert Image.MAX_IMAGE_PIXELS == before
+
+
+def test_jpeg_resize_converts_rgba_to_rgb_safely() -> None:
+    buf = BytesIO()
+    Image.new("RGBA", (1000, 500), color=(255, 0, 0, 128)).convert("RGB").save(buf, format="JPEG")
+    raw = buf.getvalue()
+    cfg = ImageProcessingConfig(resize_max_dimension=500, enable_auto_resize=True)
+    processed = validate_and_preprocess_image(raw, cfg)
+    assert processed.metadata.was_resized is True
+    assert processed.metadata.processed_width == 500
+    assert processed.metadata.processed_height == 250
+
+
+def test_save_image_high_quality_converts_rgba_for_jpeg() -> None:
+    from app.extraction.image_processor import _save_image_high_quality
+
+    rgba = Image.new("RGBA", (64, 64), color=(10, 20, 30, 128))
+    jpeg_bytes = _save_image_high_quality(rgba, "JPEG")
+    assert jpeg_bytes.startswith(b"\xff\xd8\xff")
+
+
+def test_jpeg_exif_orientation_is_transposed() -> None:
+    img = Image.new("RGB", (200, 100), color="white")
+    exif = Image.Exif()
+    exif[274] = 6  # Rotate 90 CW (200x100 -> 100x200)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes())
+
+    processed = validate_and_preprocess_image(buf.getvalue())
+    assert processed.metadata.original_width == 100
+    assert processed.metadata.original_height == 200

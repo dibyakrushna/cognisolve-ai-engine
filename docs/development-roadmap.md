@@ -1,6 +1,6 @@
 # Development Roadmap — Cognisolve AI Engine
 
-This roadmap clearly distinguishes completed foundational work from planned phases. Do not begin a future phase without explicit approval.
+This roadmap clearly distinguishes completed work from planned phases. Do not begin a future phase without explicit approval.
 
 ## Phase 1 — Foundation & Repository Conventions (Completed)
 
@@ -13,12 +13,13 @@ This roadmap clearly distinguishes completed foundational work from planned phas
 - [x] Foundational contracts for `app/evaluation`, `app/governance`, and `app/observability`
 - [x] `Dockerfile`, `.dockerignore`, and initial `pytest` suite (24 passing tests)
 
-## Phase 2 — Multimodal Extraction (Planned)
+## Phase 2 — Multimodal Extraction (Completed)
 
-- [ ] Concrete Gemini adapter isolated behind `GeminiProvider`
-- [ ] Structured extraction schemas preserving operators, fractions, superscripts/subscripts, roots, negative signs, tables, MCQ options, and diagram descriptions
-- [ ] Explicit OCR uncertainty reporting (never invent missing MCQ options)
-- [ ] Timeouts, controlled retries, and unit/integration tests with mocked responses
+- [x] Concrete Gemini adapter isolated behind `GeminiProvider` (`GoogleGenAIGeminiProvider`, lifespan-managed on `app.state`)
+- [x] Structured extraction schemas preserving operators, fractions, superscripts/subscripts, roots, negative signs, tables, MCQ options, and diagram descriptions
+- [x] Explicit OCR uncertainty reporting (never invent missing MCQ options)
+- [x] Timeouts, controlled retries, safe image processing (EXIF orientation, local size validation, PNG/JPEG/WebP resizing), and unit/API/optional live integration tests
+- [x] *Early extraction-only SSE:* `POST /api/v1/extraction/stream` shares `ExtractionService` with `POST /api/v1/extraction` (end-to-end orchestration SSE remains in Phase 4)
 
 ## Phase 3 — Reasoning & Deterministic Verification (Planned)
 
@@ -29,14 +30,15 @@ This roadmap clearly distinguishes completed foundational work from planned phas
 
 ## Phase 4 — Orchestration & SSE Streaming (Planned)
 
-- [ ] End-to-end async pipeline orchestration
-- [ ] Typed SSE event streaming with deterministic ordering and terminal events
-- [ ] Cancellation, timeout, and error event handling
-- [ ] Streaming serialization and ordering tests
+- [ ] End-to-end async pipeline orchestration (`app/orchestration`)
+- [ ] Typed end-to-end SSE event streaming with deterministic ordering, `sequence` numbering, and terminal events (extraction-only SSE was delivered early in Phase 2)
+- [ ] Cancellation, timeout, and error event handling across the full pipeline
+- [ ] Full-pipeline streaming serialization and ordering tests
 
 ## Phase 5 — Evaluation, Governance & Observability Rollout (Planned)
 
-- [ ] Ground-truth datasets and regression runner (OCR, math accuracy, answer correctness)
+- [x] *Early extraction evaluation foundation:* Deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) with v1 JSONL dataset schemas, CER/WER/math/MCQ/structural/operational/streaming metrics, and baseline comparison runner
+- [ ] Real screenshot fixtures, full ground-truth datasets, and answer-correctness regression runner
 - [ ] Optional DeepEval adapter for LLM-based metrics
 - [ ] Policy engine implementations and audit decision export
 - [ ] Optional Langfuse trace/cost exporter (credentials remain optional)

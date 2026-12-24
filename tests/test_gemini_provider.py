@@ -173,3 +173,22 @@ async def test_permanent_bad_request_is_not_retried(monkeypatch) -> None:
     with pytest.raises(ProviderExecutionError):
         await provider.extract_question(image_bytes=b"abc", mime_type="image/png")
     assert client.aio.models.generate_content.await_count == 1
+
+
+async def test_non_transient_message_mentioning_internal_is_not_retried(monkeypatch) -> None:
+    _fake_types_patch(monkeypatch)
+
+    class CustomValidationErr(Exception):
+        pass
+
+    client = _mock_client(side_effect=CustomValidationErr("invalid internal schema field"))
+    provider = GoogleGenAIGeminiProvider(
+        api_key="test-key",
+        max_retries=3,
+        retry_base_delay_seconds=0.001,
+        client=client,
+    )
+
+    with pytest.raises(ProviderExecutionError):
+        await provider.extract_question(image_bytes=b"abc", mime_type="image/png")
+    assert client.aio.models.generate_content.await_count == 1

@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Phase 2 Audit Reconciliation & Fixes:**
+  - Managed `GoogleGenAIGeminiProvider` lifecycle on `app.state` inside FastAPI `lifespan()` with graceful `close()` on shutdown and reuse across requests.
+  - Applied `ImageOps.exif_transpose()` for JPEG EXIF orientation before resizing/encoding.
+  - Removed mutation of global `Image.MAX_IMAGE_PIXELS` in `app/extraction/image_processor.py` and validated pixel bounds locally before decoding.
+  - Tightened Gemini transient-error classification to avoid retrying non-transient messages mentioning `"internal"`.
+  - Added tests for `needs_review`, `503` (missing API key), `502` (auth/invalid JSON), `400` (empty/corrupt image), lifespan provider cleanup, conditional re-extraction token/retry accumulation and single-retry cap, WebP/JPEG resizing, RGBA-to-RGB JPEG conversion, and EXIF orientation (`91 passed, 1 deselected`).
+  - Reconciled `docs/development-roadmap.md`, `docs/architecture.md`, `README.md`, and `docs/adr/0003-sse-typed-streaming-protocol.md` with the authoritative six-phase roadmap (extraction-only SSE delivered early in Phase 2; orchestration SSE in Phase 4; `evals/` harness aligned as early Phase 5 foundation).
+
 ### Added
 - **Phase 3 — Extraction Evaluation Harness:**
   - Versioned immutable JSONL datasets (`evals/datasets/v1/*.jsonl`) and config (`evals/configs/evaluation.yaml`).

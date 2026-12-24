@@ -16,18 +16,17 @@ Modular, stateless multimodal AI engine for extracting, solving, verifying, eval
 - Isolated Google Gemini multimodal provider (`app/providers/gemini.py`) using the official `google-genai` SDK with async calls, timeouts, bounded retries for transient errors, and nullable provider-reported token usage.
 - Image validation & preprocessing (`app/extraction/image_processor.py`) for PNG, JPEG, and WebP (magic-byte check, size/dimension bounds, safe decoding, aspect-ratio-preserving auto-resize).
 - Versioned extraction prompt (`EXTRACTION_PROMPT_VERSION = "1.0.0"`), structured Pydantic v2 schemas, deterministic validation (`app/extraction/validator.py`), and shared `ExtractionService`.
-- Extraction endpoints: `POST /api/v1/extraction` and `POST /api/v1/extraction/stream` (SSE).
-- Deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) with v1 JSONL datasets, CER/WER/math/MCQ/structural/operational/streaming metrics, timestamped JSON reports, and baseline regression comparison.
-- Foundational contracts for `app/evaluation`, `app/governance`, and `app/observability`.
-- `Dockerfile`, `.dockerignore`, unit/API/stream/eval test suites, and optional live Gemini integration test.
+- Extraction endpoints: `POST /api/v1/extraction` and early extraction-only SSE `POST /api/v1/extraction/stream` (end-to-end orchestration SSE remains Phase 4).
+- Early Phase 5 evaluation foundation: deterministic extraction evaluation harness (`evals/`, `app/evaluation/runner.py`) with v1 JSONL dataset schemas, CER/WER/math/MCQ/structural/operational/streaming metrics, timestamped JSON reports, and baseline regression comparison.
+- Foundational contracts only (not yet live runtime engines/exporters) for `app/evaluation`, `app/governance`, and `app/observability`.
+- `Dockerfile`, `.dockerignore`, unit/API/stream/eval test suites (`91 passed, 1 deselected` integration), and optional live Gemini integration test.
 
 ### Planned (Not Yet Implemented)
 
-- Concrete OpenAI reasoning and solving (`app/reasoning`).
-- Deterministic SymPy and answer verification (`app/verification`).
-- Full end-to-end orchestration pipeline (`app/orchestration`).
-- DeepEval LLM-based metrics, production governance policies, and live Langfuse tracing exporters.
-- Future Spring Boot backend integration.
+- **Phase 3:** Concrete OpenAI reasoning and solving (`app/reasoning`) and deterministic SymPy verification (`app/verification`).
+- **Phase 4:** Full end-to-end orchestration pipeline (`app/orchestration`) and full-pipeline SSE streaming with `sequence` numbering.
+- **Phase 5:** Real screenshot fixtures, answer-correctness evaluation, DeepEval LLM-based metrics, live governance policy engines, and Langfuse tracing exporters.
+- **Phase 6:** Future Spring Boot backend integration.
 
 ## Documentation
 
@@ -77,7 +76,7 @@ $env:RUN_GEMINI_INTEGRATION="true"
 pytest -m integration -v
 ```
 
-### Evaluation Harness CLI (Phase 3)
+### Evaluation Harness CLI (Early Phase 5 Foundation)
 
 ```powershell
 # Run deterministic evaluation against precomputed outputs (no API calls)

@@ -11,6 +11,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.observability.context import TraceContext, trace_scope
+from app.providers.gemini import GoogleGenAIGeminiProvider
 
 logger = get_logger(__name__)
 
@@ -19,6 +20,16 @@ logger = get_logger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycle cleanly."""
     settings: Settings = app.state.settings
+    if settings.has_gemini_key and app.state.gemini_provider is None:
+        assert settings.gemini_api_key is not None
+        app.state.gemini_provider = GoogleGenAIGeminiProvider(
+            api_key=settings.gemini_api_key.get_secret_value(),
+            model=settings.gemini_model,
+            timeout_seconds=settings.gemini_timeout_seconds,
+            max_retries=settings.gemini_max_retries,
+            retry_base_delay_seconds=settings.gemini_retry_base_delay_seconds,
+            temperature=settings.gemini_temperature,
+        )
     logger.info(
         "Starting service",
         extra={
@@ -27,8 +38,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "environment": settings.environment,
         },
     )
-    yield
-    logger.info("Shutting down service", extra={"service": settings.app_name})
+    try:
+        yield
+    finally:
+        provider = getattr(app.state, "gemini_provider", None)
+        if provider is not None:
+            await provider.close()
+            app.state.gemini_provider = None
+        logger.info("Shutting down service", extra={"service": settings.app_name})
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -49,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    app.state.gemini_provider = None
 
     header_name = resolved_settings.correlation_id_header
 
