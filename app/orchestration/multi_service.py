@@ -16,6 +16,7 @@ from app.extraction.schemas import (
 )
 from app.extraction.service import ExtractionService
 from app.governance.audit import AuditExporter
+from app.governance.guardrails import is_verification_applicable
 from app.governance.interfaces import PolicyEngine
 from app.governance.schemas import AuditDecision, GovernanceDecision
 from app.observability.context import TraceContext, get_correlation_id, trace_scope
@@ -344,9 +345,8 @@ class MultiQuestionSolveService:
                     ),
                 )
 
-        # Independent SymPy verification
-        check_type = reasoning.reasoning.verification_metadata.suggested_check_type
-        verify_applicable = check_type != "none"
+        # Stage A: determine applicability independently from extraction (never trust LLM "none").
+        verify_applicable = is_verification_applicable(ext_view)
         verify_req = _build_verification_request(reasoning, q_corr)
         if verify_req is None:
             verification = VerificationResult(

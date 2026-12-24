@@ -25,11 +25,17 @@ from app.reasoning.schemas import (
 from app.verification.schemas import VerificationMethod, VerificationResult, VerificationStatus
 
 
-def _ext(*, valid: bool = True, needs_review: bool = False, text: str = "Solve 2x=4") -> ExtractionResponse:
+def _ext(
+    *,
+    valid: bool = True,
+    needs_review: bool = False,
+    text: str = "Solve 2x=4",
+    question_type: QuestionType = QuestionType.NUMERICAL,
+) -> ExtractionResponse:
     return ExtractionResponse(
         request_id="r1",
         status="needs_review" if needs_review else "completed",
-        extraction=ExtractedQuestion(question_text=text, question_type=QuestionType.NUMERICAL),
+        extraction=ExtractedQuestion(question_text=text, question_type=question_type),
         validation=ExtractionValidationResult(
             is_valid=valid,
             needs_review=needs_review,
@@ -69,13 +75,30 @@ def _reas(*, status: SolutionStatus = SolutionStatus.SOLVED, inherited: bool = F
     )
 
 
-def _ver(status: VerificationStatus, *, applicable: bool = True) -> VerificationResult:
+def _ver(
+    status: VerificationStatus,
+    *,
+    applicable: bool = True,
+    proposed_answer: str | None = "2",
+) -> VerificationResult:
+    details = (
+        {
+            "applicable": applicable,
+            "comparison": "symbolic_zero",
+            "variable": "x",
+            "applied_substitutions": {},
+        }
+        if (applicable and status == VerificationStatus.VERIFIED)
+        else {"applicable": applicable}
+    )
     return VerificationResult(
         request_id="r1",
         status=status,
         method=VerificationMethod.SYMPY_SUBSTITUTION if applicable else VerificationMethod.NONE,
         reason="checked",
-        details={"applicable": applicable},
+        expression="2*x = 4" if applicable else None,
+        proposed_answer=proposed_answer,
+        details=details,
     )
 
 
@@ -122,7 +145,10 @@ async def test_governance_does_not_review_when_verification_not_applicable() -> 
     check = await engine.evaluate_policy(
         content="Photosynthesis explanation",
         context={
-            "extraction": _ext(text="Explain photosynthesis."),
+            "extraction": _ext(
+                text="Explain photosynthesis.",
+                question_type=QuestionType.SHORT_ANSWER,
+            ),
             "reasoning": _reas(),
             "verification": _ver(VerificationStatus.UNVERIFIABLE, applicable=False),
         },
