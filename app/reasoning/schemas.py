@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.extraction.schemas import ExtractedQuestion
+from app.schemas.classification import QuestionClassification
 from app.verification.ir import VerificationIR
 
 
@@ -86,6 +87,12 @@ class ReasoningResult(BaseModel):
     verification_ir: VerificationIR | None = Field(
         default=None,
         description="Optional untrusted typed VerificationIR for Stage B2/B3 deterministic checking.",
+    )
+    classification: QuestionClassification | None = Field(
+        default=None,
+        description=(
+            "Optional non-authoritative Stage C2 domain/task-intent classification proposal."
+        ),
     )
 
 

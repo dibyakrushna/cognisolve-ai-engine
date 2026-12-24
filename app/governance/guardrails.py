@@ -9,6 +9,7 @@ import sympy as sp
 from app.extraction.schemas import ExtractionResponse, QuestionType
 from app.governance.schemas import GovernanceDecision, GuardrailFinding
 from app.reasoning.schemas import ReasoningResponse, SolutionStatus
+from app.schemas.classification import QuestionClassification, VerificationApplicability
 from app.verification.schemas import (
     VerificationMethod,
     VerificationResult,
@@ -28,9 +29,45 @@ _QUANT_SUBJECT_MARKERS: tuple[str, ...] = (
     "sequence",
     "series",
     "number theory",
-    "physics",
     "quantitative",
     "combinatorics",
+)
+
+_NON_QUANT_FACTUAL_SUBJECT_MARKERS: tuple[str, ...] = (
+    "history",
+    "geography",
+    "civics",
+    "literature",
+    "english",
+    "language",
+    "general knowledge",
+    "general",
+)
+
+_CONCEPTUAL_PROSE_START_RE = re.compile(
+    r"^\s*(?:explain|define|describe|distinguish between|compare|state why|why do|why does|why is|why are)\b",
+    re.IGNORECASE,
+)
+
+# Phrases that contain math-adjacent keywords ("average", "speed", "rate") in
+# non-quantitative CS/chemistry prose.
+_FALSE_FRIEND_MATH_TERMS_RE = re.compile(
+    r"\b(?:average|worst|best)-case\b|\baverage\s+lookup\b|\bspeed\s+up\b|\btime\s+complexity\b|\bspace\s+complexity\b",
+    re.IGNORECASE,
+)
+
+_FACTUAL_NUMERICAL_RE = re.compile(
+    r"\b(?:in what year|which year|when did|how many continents|how many permanent members|"
+    r"how many states|how many countries|how many planets)\b",
+    re.IGNORECASE,
+)
+
+_MULTI_PART_QUANT_RE = re.compile(
+    r"(\bfind\s+(?:the\s+)?(?:[a-z]+\s+){0,2}(?:total|mean|average|sum|range|perimeter|area|volume|diagonal|difference)\b"
+    r"|\bhow many\b.*\b(?:after|in)\s+\d+\s*(?:hours?|hrs?|minutes?|min|days?|years?|months?|seconds?|sec)\b"
+    r"|\bdoubles?\s+every\b"
+    r"|\bexponential(?:ly)?\s+growth\b)",
+    re.IGNORECASE,
 )
 
 _MATH_QUESTION_RE = re.compile(
@@ -78,24 +115,116 @@ _THOUSANDS_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _LABEL_PREFIX_RE = re.compile(r"^\s*\d*\s*[\(\[]?\s*([a-zA-Z0-9]+)\s*[\)\]\.:]?\s*$")
 
 
-def is_verification_applicable(extraction: ExtractionResponse | None) -> bool:
-    """Independently determine whether deterministic verification is required.
+def classify_verification_applicability(
+    extraction: ExtractionResponse | None,
+    *,
+    reasoning_classification: QuestionClassification | None = None,
+) -> VerificationApplicability:
+    """Independently classify whether deterministic verification applies.
 
-    Never trusts the reasoning LLM's `suggested_check_type`.
+    Trust boundary:
+    - Never trusts `suggested_check_type`.
+    - Never allows a model-proposed `NOT_APPLICABLE` label to override hard
+      mathematical expressions or strong quantitative calculation cues.
     """
     if extraction is None:
-        return True
+        return VerificationApplicability.UNCERTAIN
+
     q = extraction.extraction
-    if q.mathematical_expressions:
-        return True
-    if q.question_type == QuestionType.NUMERICAL:
-        return True
+    text = (q.question_text or "").strip()
     subject = (q.subject or "").strip().lower()
+    is_uncertain_ext = bool(q.has_uncertainty or extraction.uncertainty.has_uncertainty)
+    is_multi_part = bool(re.search(r"\([a-d]\)", text, re.IGNORECASE))
+
+    # 1. Explicit mathematical expressions are hard deterministic evidence.
+    if q.mathematical_expressions:
+        return (
+            VerificationApplicability.PARTIALLY_APPLICABLE
+            if is_multi_part
+            else VerificationApplicability.REQUIRED
+        )
+
+    # 2. Uncertain/occluded inputs without explicit expressions stay UNCERTAIN
+    #    (handled conservatively by extraction uncertainty -> REVIEW).
+    if is_uncertain_ext:
+        return VerificationApplicability.UNCERTAIN
+
+    # 3. Neutralize math-adjacent prose false friends before regex matching.
+    cleaned_text = _FALSE_FRIEND_MATH_TERMS_RE.sub(" ", text)
+
+    # 4. Pure conceptual prose ("Explain...", "Define...", "Why do catalysts speed up...")
+    #    with no explicit calculation verb is not deterministically verifiable.
+    has_calc_verb = bool(
+        re.search(r"\b(?:solve|evaluate|simplify|calculate|compute|find the (?:sum|value|product|ratio|root|roots|term|number|average|mean|median|mode|area|volume|perimeter|circumference|derivative|integral|limit|probability|speed|distance|time|interest|profit|loss|discount|percentage|rate|total|range|difference))\b", cleaned_text, re.IGNORECASE)
+    )
+    if _CONCEPTUAL_PROSE_START_RE.search(cleaned_text) and not has_calc_verb:
+        return VerificationApplicability.NOT_APPLICABLE
+
+    # 5. Factual year/count questions on non-quant subjects are not math verification tasks.
+    is_non_quant_subject = any(m in subject for m in _NON_QUANT_FACTUAL_SUBJECT_MARKERS)
+    if _FACTUAL_NUMERICAL_RE.search(cleaned_text) and not has_calc_verb:
+        return VerificationApplicability.NOT_APPLICABLE
+
+    # 6. Multi-part / table / mixed quantitative sub-parts.
+    if _MULTI_PART_QUANT_RE.search(cleaned_text):
+        return (
+            VerificationApplicability.PARTIALLY_APPLICABLE
+            if is_multi_part
+            else VerificationApplicability.REQUIRED
+        )
+
+    # 7. General quantitative wording / equations / units (Stage A protections preserved).
+    if cleaned_text and _MATH_QUESTION_RE.search(cleaned_text):
+        return (
+            VerificationApplicability.PARTIALLY_APPLICABLE
+            if is_multi_part
+            else VerificationApplicability.REQUIRED
+        )
+
+    # 8. Numerical question type on non-factual subjects.
+    if q.question_type == QuestionType.NUMERICAL and not is_non_quant_subject:
+        return VerificationApplicability.REQUIRED
+
+    # 9. Explicitly quantitative subjects (note: blanket "physics" removed so
+    #    conceptual physics MCQs/explanations are not misclassified).
     if subject and any(marker in subject for marker in _QUANT_SUBJECT_MARKERS):
-        return True
-    if q.question_text and _MATH_QUESTION_RE.search(q.question_text):
-        return True
-    return False
+        return VerificationApplicability.REQUIRED
+
+    # 10. Consider non-authoritative classification proposal only as additive evidence
+    #     when deterministic checks did not establish applicability.
+    proposed = reasoning_classification or q.classification
+    if proposed is not None:
+        if proposed.proposed_applicability in (
+            VerificationApplicability.REQUIRED,
+            VerificationApplicability.PARTIALLY_APPLICABLE,
+        ):
+            return proposed.proposed_applicability
+        if proposed.proposed_applicability == VerificationApplicability.UNCERTAIN:
+            return VerificationApplicability.UNCERTAIN
+
+    return VerificationApplicability.NOT_APPLICABLE
+
+
+def is_verification_applicable(
+    extraction: ExtractionResponse | None,
+    *,
+    reasoning_classification: QuestionClassification | None = None,
+) -> bool:
+    """Independently determine whether deterministic verification is required.
+
+    Backward-compatible boolean wrapper over `classify_verification_applicability()`.
+    Never trusts the reasoning LLM's `suggested_check_type` or allows a model
+    classification to bypass deterministic mathematical checks.
+    """
+    verdict = classify_verification_applicability(
+        extraction,
+        reasoning_classification=reasoning_classification,
+    )
+    return verdict in (
+        VerificationApplicability.REQUIRED,
+        VerificationApplicability.PARTIALLY_APPLICABLE,
+        VerificationApplicability.UNCERTAIN,
+    )
 
 
 def _normalize_mcq_label(label: str) -> str:

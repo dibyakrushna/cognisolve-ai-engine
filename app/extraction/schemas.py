@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.classification import QuestionClassification
+
 
 class QuestionType(str, Enum):
     """Supported extracted question categories."""
@@ -84,6 +86,12 @@ class ExtractedQuestion(BaseModel):
         ge=0.0,
         le=1.0,
         description="Optional non-authoritative model-reported confidence hint.",
+    )
+    classification: QuestionClassification | None = Field(
+        default=None,
+        description=(
+            "Optional non-authoritative Stage C2 domain/task-intent classification proposal."
+        ),
     )
 
 

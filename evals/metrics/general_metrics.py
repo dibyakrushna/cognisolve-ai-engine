@@ -314,3 +314,14 @@ def compute_verification_integrity(
         false_verified_rate=false_rate,
         verification_precision=precision,
     )
+
+
+def compute_binary_prf(tp: int, fp: int, fn: int) -> dict[str, float | None]:
+    """Compute precision, recall, and F1 without dividing by zero."""
+    precision = round(tp / (tp + fp), 6) if (tp + fp) > 0 else None
+    recall = round(tp / (tp + fn), 6) if (tp + fn) > 0 else None
+    if precision is not None and recall is not None and (precision + recall) > 0:
+        f1 = round(2 * precision * recall / (precision + recall), 6)
+    else:
+        f1 = None
+    return {"precision": precision, "recall": recall, "f1": f1}

@@ -40,7 +40,10 @@ from app.extraction.schemas import (
     QuestionType,
 )
 from app.governance.engine import RuntimePolicyEngine
-from app.governance.guardrails import is_verification_applicable
+from app.governance.guardrails import (
+    classify_verification_applicability,
+    is_verification_applicable,
+)
 from app.observability.cost import ConfiguredCostTracker
 from app.orchestration.service import execute_stage3_verification
 from app.providers.openai import OpenAIReasoningProvider
@@ -51,6 +54,7 @@ from evals.metrics.general_metrics import (
     AnswerOutcomeStatus,
     EvaluationMode,
     VerificationIntegritySummary,
+    compute_binary_prf,
     compute_chemical_notation_fidelity,
     compute_code_formatting_fidelity,
     compute_element_recall,
@@ -160,6 +164,7 @@ class CaseEvalOutcome(BaseModel):
     answer_status: AnswerOutcomeStatus
     expected_verification_applicable: bool
     actual_verification_applicable: bool
+    actual_applicability_verdict: str | None = None
     verifier_status: str | None = None
     governance_decision: str | None = None
     code_fidelity: float | None = None
@@ -364,9 +369,14 @@ def _build_report(
     correct_n = sum(1 for c in scored if c.answer_status == "correct")
     answer_acc = round(correct_n / len(scored), 6) if scored else None
 
-    # Understanding: applicability agreement against independent label.
+    # Understanding: applicability agreement & P/R/F1 against independent label.
     app_match = sum(
         1 for c in cases if c.actual_verification_applicable == c.expected_verification_applicable
+    )
+    app_tp = sum(
+        1
+        for c in cases
+        if c.actual_verification_applicable and c.expected_verification_applicable
     )
     app_fp = sum(
         1
@@ -378,6 +388,8 @@ def _build_report(
         for c in cases
         if not c.actual_verification_applicable and c.expected_verification_applicable
     )
+    app_prf = compute_binary_prf(app_tp, app_fp, app_fn)
+    uncertain_count = sum(1 for c in cases if c.actual_applicability_verdict == "uncertain")
 
     code_vals = [c.code_fidelity for c in cases if c.code_fidelity is not None]
     chem_vals = [c.chemical_fidelity for c in cases if c.chemical_fidelity is not None]
@@ -441,6 +453,16 @@ def _build_report(
                 1 for c in dom_cases if c.answer_status == "manual_or_rubric_required"
             ),
             "applicability_agreement_rate": round(dom_app_ok / len(dom_cases), 6),
+            "applicability_fp": sum(
+                1
+                for c in dom_cases
+                if c.actual_verification_applicable and not c.expected_verification_applicable
+            ),
+            "applicability_fn": sum(
+                1
+                for c in dom_cases
+                if not c.actual_verification_applicable and c.expected_verification_applicable
+            ),
             "governance_counts": dict(
                 sorted(Counter(c.governance_decision or "not_run" for c in dom_cases).items())
             ),
@@ -467,13 +489,20 @@ def _build_report(
         execution_counts=exec_counts,
         understanding_metrics={
             "applicability_agreement_rate": round(app_match / len(cases), 6) if cases else None,
+            "applicability_precision": app_prf["precision"],
+            "applicability_recall": app_prf["recall"],
+            "applicability_f1": app_prf["f1"],
             "applicability_false_positives": app_fp,
             "applicability_false_negatives": app_fn,
+            "uncertain_classification_count": uncertain_count,
+            "uncertain_classification_rate": (
+                round(uncertain_count / len(cases), 6) if cases else None
+            ),
             "domain_classification_accuracy": None,
             "task_classification_accuracy": None,
             "question_boundary_recall": None,
             "shared_context_accuracy": None,
-            "note": "Current production ExtractedQuestion schema has no domain/task/shared_context fields.",
+            "note": "Model-emitted domain/task_intent fields are optional and additive (Stage C2); offline fixtures evaluate deterministic applicability policy.",
         },
         extraction_metrics={
             "image_ocr_cer": None,
@@ -538,6 +567,7 @@ def run_offline_evaluation(
 
     for r in target_records:
         ext_resp = _record_to_extraction_response(r)
+        verdict = classify_verification_applicability(ext_resp)
         actual_app = is_verification_applicable(ext_resp)
         ans_status: AnswerOutcomeStatus = (
             "manual_or_rubric_required"
@@ -569,6 +599,7 @@ def run_offline_evaluation(
                 answer_status=ans_status,
                 expected_verification_applicable=r.expected_verification_applicable,
                 actual_verification_applicable=actual_app,
+                actual_applicability_verdict=verdict.value,
                 verifier_status=None,
                 governance_decision=None,
                 code_fidelity=code_fid,
