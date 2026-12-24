@@ -97,11 +97,14 @@ def _build_verification_request(
         return None
 
     if check_type == "progression":
-        if len(hints.sequence_terms) < 3:
+        terms = list(hints.sequence_terms)
+        if len(terms) < 3 and hints.candidate_expression and "," in hints.candidate_expression:
+            terms = [t.strip() for t in hints.candidate_expression.split(",") if t.strip()]
+        if len(terms) < 3:
             return None
         return VerificationRequest(
             check_type="progression",
-            sequence_terms=list(hints.sequence_terms),
+            sequence_terms=terms,
             equations=list(hints.equations),
             substitutions=dict(hints.substitutions),
             positive_symbols=list(hints.positive_symbols),
@@ -143,6 +146,7 @@ def _build_verification_request(
     return VerificationRequest(
         check_type=check_type,
         expression=hints.candidate_expression,
+        equations=list(hints.equations),
         positive_symbols=list(hints.positive_symbols),
         proposed_answer=proposed.strip(),
         request_id=request_id,

@@ -99,8 +99,49 @@ def _insert_implicit_multiplication(expr: str) -> str:
     return out
 
 
+_COMPREHENSION_RE = re.compile(r"\b(for|in|if|lambda|def|import)\b")
+
+
+def _normalize_grouping_brackets(raw: str) -> str:
+    """Convert mathematical grouping brackets `[...]` to `(...)` without allowing Python lists.
+
+    Rejects normalization (leaving `[...]` untouched for AST rejection) when:
+    - `[` follows an identifier/number/`)`/`]` (subscript indexing like `x[0]`),
+    - brackets are empty or contain `,` (Python list literal like `[1, 2]`),
+    - brackets contain comprehension/keyword tokens (`for`, `in`, `if`, etc.).
+    """
+    if "[" not in raw and "]" not in raw:
+        return raw
+
+    chars = list(raw)
+    stack: list[int] = []
+    pairs: list[tuple[int, int]] = []
+    for idx, ch in enumerate(chars):
+        if ch == "[":
+            stack.append(idx)
+        elif ch == "]":
+            if not stack:
+                return raw
+            start = stack.pop()
+            pairs.append((start, idx))
+    if stack:
+        return raw
+
+    # Validate innermost-to-outermost so nested grouping brackets like `[a + [b]]` work safely.
+    for start, end in pairs:
+        if start > 0 and (chars[start - 1].isalnum() or chars[start - 1] in "_)]"):
+            continue
+        inner = "".join(chars[start + 1 : end]).strip()
+        if not inner or "," in inner or _COMPREHENSION_RE.search(inner):
+            continue
+        chars[start] = "("
+        chars[end] = ")"
+    return "".join(chars)
+
+
 def _preprocess_caret(raw: str) -> str:
     normalized = raw.strip().replace("^", "**").replace("×", "*").replace("−", "-")
+    normalized = _normalize_grouping_brackets(normalized)
     return _insert_implicit_multiplication(normalized)
 
 
@@ -298,7 +339,32 @@ def _is_strictly_positive_expr(expr: sp.Expr, positive_syms: set[str]) -> bool:
     return False
 
 
-def _is_nonzero_expr(expr: sp.Expr, positive_syms: set[str]) -> bool | None:
+def _extract_nonzero_expressions(equations: list[str]) -> list[sp.Expr]:
+    """Parse explicit nonzero constraints of the form `<expr> != 0` safely."""
+    nonzero: list[sp.Expr] = []
+    for eq in equations:
+        if "!=" not in eq:
+            continue
+        parts = eq.split("!=")
+        if len(parts) != 2:
+            continue
+        lhs_str, rhs_str = parts[0].strip(), parts[1].strip()
+        try:
+            lhs_expr, _ = safe_parse_expression(lhs_str)
+            rhs_expr, _ = safe_parse_expression(rhs_str)
+        except UnsafeExpressionError:
+            continue
+        diff = sp.simplify(lhs_expr - rhs_expr)
+        if diff != 0:
+            nonzero.append(diff)
+    return nonzero
+
+
+def _is_nonzero_expr(
+    expr: sp.Expr,
+    positive_syms: set[str],
+    nonzero_exprs: list[sp.Expr] | None = None,
+) -> bool | None:
     """Return True if provably nonzero, False if zero, None if conditional/unknown."""
     simplified = sp.simplify(expr)
     if simplified == 0:
@@ -309,6 +375,18 @@ def _is_nonzero_expr(expr: sp.Expr, positive_syms: set[str]) -> bool | None:
         return True
     if _is_strictly_positive_expr(-simplified, positive_syms):
         return True
+    if nonzero_exprs:
+        for nz in nonzero_exprs:
+            if sp.simplify(simplified - nz) == 0 or sp.simplify(simplified + nz) == 0:
+                return True
+        if isinstance(simplified, sp.Mul):
+            factor_checks = [
+                _is_nonzero_expr(arg, positive_syms, nonzero_exprs) for arg in simplified.args
+            ]
+            if any(check is False for check in factor_checks):
+                return False
+            if all(check is True for check in factor_checks):
+                return True
     return None
 
 
@@ -346,7 +424,10 @@ def _check_denominators(
 def _verify_progression(request: VerificationRequest) -> VerificationResult:
     """Verify A.P., G.P., H.P., or 'none of these' progression claims deterministically."""
     req_id = request.request_id
-    if len(request.sequence_terms) < 3:
+    sequence_terms = list(request.sequence_terms)
+    if len(sequence_terms) < 3 and request.expression and "," in request.expression:
+        sequence_terms = [t.strip() for t in request.expression.split(",") if t.strip()]
+    if len(sequence_terms) < 3:
         return VerificationResult(
             request_id=req_id,
             status=VerificationStatus.UNVERIFIABLE,
@@ -364,7 +445,7 @@ def _verify_progression(request: VerificationRequest) -> VerificationResult:
             reason=(
                 f"Unrecognized progression classification '{request.proposed_answer}'."
             ),
-            expression=", ".join(request.sequence_terms),
+            expression=", ".join(sequence_terms),
             proposed_answer=request.proposed_answer,
         )
 
@@ -374,7 +455,7 @@ def _verify_progression(request: VerificationRequest) -> VerificationResult:
     all_symbols: dict[str, sp.Symbol] = {}
     subs_map: dict[sp.Symbol, sp.Expr] = {}
     try:
-        for raw_term in request.sequence_terms:
+        for raw_term in sequence_terms:
             term_expr, t_syms = safe_parse_expression(raw_term)
             parsed_terms.append(term_expr)
             all_symbols.update(t_syms)
@@ -1105,16 +1186,17 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
         # Q19: Guard against silently cancelling potentially zero symbolic denominators.
         # Inspect unsimplified AST division operands BEFORE SymPy simplifies F/F away.
         pos_syms = {s.strip() for s in request.positive_symbols if _is_allowed_symbol(s.strip())}
+        nonzero_exprs = _extract_nonzero_expressions(request.equations)
         raw_divisors: list[sp.Expr] = []
         for raw_expr in (request.expression, request.proposed_answer):
             raw_divisors.extend(_collect_ast_divisors(raw_expr))
-        denom_ok, denom_reason, bad_denoms = _check_denominators(
-            [ref_expr, prop_expr], pos_syms
-        )
-        if denom_ok is True and raw_divisors:
+        denom_ok = True
+        denom_reason = "ok"
+        bad_denoms: list[str] = []
+        if raw_divisors:
             conditional_divs: list[str] = []
             for div_expr in raw_divisors:
-                nz = _is_nonzero_expr(div_expr, pos_syms)
+                nz = _is_nonzero_expr(div_expr, pos_syms, nonzero_exprs)
                 if nz is False:
                     denom_ok = False
                     denom_reason = "zero_denominator"
@@ -1126,6 +1208,10 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
                 denom_ok = None
                 denom_reason = "conditional_nonzero_denominator"
                 bad_denoms = conditional_divs
+        else:
+            denom_ok, denom_reason, bad_denoms = _check_denominators(
+                [ref_expr, prop_expr], pos_syms
+            )
         if denom_ok is False:
             return VerificationResult(
                 request_id=req_id,

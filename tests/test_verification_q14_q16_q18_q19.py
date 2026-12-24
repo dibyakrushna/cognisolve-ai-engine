@@ -200,3 +200,75 @@ def test_q19_zero_denominator_and_constant_ratio_handling() -> None:
         )
     )
     assert const_ok.status == VerificationStatus.VERIFIED
+
+
+def test_q18_comma_separated_terms_parsed_individually_and_malformed_rejected() -> None:
+    ok = verify_math_claim(
+        VerificationRequest(
+            check_type="progression",
+            expression="1/(a*b*c), 1/(a*b*d), 1/(a*c*d), 1/(b*c*d)",
+            equations=["b - a = c - b", "c - b = d - c"],
+            positive_symbols=["a", "b", "c", "d"],
+            proposed_answer="A.P.",
+        )
+    )
+    assert ok.status == VerificationStatus.VERIFIED
+    assert ok.details["is_ap"] is True
+
+    malformed = verify_math_claim(
+        VerificationRequest(
+            check_type="progression",
+            sequence_terms=["1/(a*b*c)", "eval('1')", "1/(a*c*d)", "1/(b*c*d)"],
+            equations=["b - a = c - b", "c - b = d - c"],
+            positive_symbols=["a", "b", "c", "d"],
+            proposed_answer="A.P.",
+        )
+    )
+    assert malformed.status == VerificationStatus.UNVERIFIABLE
+
+
+def test_q19_square_brackets_normalized_and_explicit_nonzero_verifies() -> None:
+    paren_ok = verify_math_claim(
+        VerificationRequest(
+            check_type="equivalence",
+            expression="(3*n/2*(2*a + (3*n - 1)*d)) / (n/2*(2*a + (3*n - 1)*d))",
+            equations=["2*a + (3*n - 1)*d != 0"],
+            positive_symbols=["n"],
+            proposed_answer="3",
+        )
+    )
+    assert paren_ok.status == VerificationStatus.VERIFIED
+
+    bracket_ok = verify_math_claim(
+        VerificationRequest(
+            check_type="equivalence",
+            expression="[3*n/2*(2*a+(3*n-1)*d)] / [n/2*(2*a+(3*n-1)*d)]",
+            equations=["2*a + (3*n - 1)*d != 0"],
+            positive_symbols=["n"],
+            proposed_answer="3",
+        )
+    )
+    assert bracket_ok.status == VerificationStatus.VERIFIED
+
+    bracket_conditional = verify_math_claim(
+        VerificationRequest(
+            check_type="equivalence",
+            expression="[3*n/2*(2*a+(3*n-1)*d)] / [n/2*(2*a+(3*n-1)*d)]",
+            positive_symbols=["n"],
+            proposed_answer="3",
+        )
+    )
+    assert bracket_conditional.status == VerificationStatus.UNVERIFIABLE
+    assert bracket_conditional.details["conditional"] is True
+
+
+def test_q19_python_lists_and_comprehensions_remain_rejected() -> None:
+    for bad in ("[1, 2, 3]", "x[0]", "sum([3 + 6*k for k in range(17)])", "[]"):
+        res = verify_math_claim(
+            VerificationRequest(
+                check_type="equivalence",
+                expression=bad,
+                proposed_answer="3",
+            )
+        )
+        assert res.status == VerificationStatus.UNVERIFIABLE
