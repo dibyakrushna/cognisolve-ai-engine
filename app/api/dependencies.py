@@ -19,6 +19,7 @@ from app.orchestration.service import SolveOrchestrationService
 from app.providers.gemini import GeminiProvider
 from app.providers.openai import OpenAIProvider
 from app.reasoning.service import ReasoningService
+from app.verification.worker import IsolatedVerificationWorker
 
 
 def provide_settings(request: Request) -> Settings:
@@ -131,9 +132,17 @@ def provide_reasoning_service(
     )
 
 
+def provide_verification_worker(request: Request) -> IsolatedVerificationWorker | None:
+    """Return the lifespan-managed shared IsolatedVerificationWorker from app state."""
+    return getattr(request.app.state, "verification_worker", None)
+
+
 def provide_solve_service(
     extraction_service: Annotated[ExtractionService, Depends(provide_extraction_service)],
     reasoning_service: Annotated[ReasoningService, Depends(provide_reasoning_service)],
+    verification_worker: Annotated[
+        IsolatedVerificationWorker | None, Depends(provide_verification_worker)
+    ],
     policy_engine: Annotated[PolicyEngine, Depends(provide_policy_engine)],
     audit_exporter: Annotated[AuditExporter, Depends(provide_audit_exporter)],
     langfuse_hook: Annotated[LangfuseTracingHook, Depends(provide_langfuse_hook)],
@@ -143,6 +152,7 @@ def provide_solve_service(
     return SolveOrchestrationService(
         extraction_service=extraction_service,
         reasoning_service=reasoning_service,
+        isolated_worker=verification_worker,
         policy_engine=policy_engine,
         audit_exporter=audit_exporter,
         langfuse_hook=langfuse_hook,
@@ -154,6 +164,9 @@ def provide_multi_solve_service(
     settings: SettingsDep,
     extraction_service: Annotated[ExtractionService, Depends(provide_extraction_service)],
     reasoning_service: Annotated[ReasoningService, Depends(provide_reasoning_service)],
+    verification_worker: Annotated[
+        IsolatedVerificationWorker | None, Depends(provide_verification_worker)
+    ],
     policy_engine: Annotated[PolicyEngine, Depends(provide_policy_engine)],
     audit_exporter: Annotated[AuditExporter, Depends(provide_audit_exporter)],
     langfuse_hook: Annotated[LangfuseTracingHook, Depends(provide_langfuse_hook)],
@@ -163,6 +176,7 @@ def provide_multi_solve_service(
     return MultiQuestionSolveService(
         extraction_service=extraction_service,
         reasoning_service=reasoning_service,
+        isolated_worker=verification_worker,
         policy_engine=policy_engine,
         audit_exporter=audit_exporter,
         langfuse_hook=langfuse_hook,

@@ -13,9 +13,11 @@ Platform & lifecycle notes:
 """
 
 import asyncio
+import functools
 import json
 import multiprocessing
 from multiprocessing.connection import Connection
+import threading
 from time import perf_counter
 from typing import Any, Literal
 
@@ -124,6 +126,7 @@ def _execute_in_spawned_process(
     *,
     timeout_seconds: float,
     target_fn: Any = _worker_entry,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any] | None, WorkerExecutionMeta]:
     """Run JSON payload in a fresh spawned process with hard terminate/kill timeout."""
     t0 = perf_counter()
@@ -158,7 +161,11 @@ def _execute_in_spawned_process(
 
         deadline = perf_counter() + timeout_seconds
         got_data = False
+        cancelled = False
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
             remaining = deadline - perf_counter()
             if remaining <= 0:
                 break
@@ -170,7 +177,16 @@ def _execute_in_spawned_process(
                 got_data = recv_conn.poll(0)
                 break
 
-        if got_data:
+        if cancelled:
+            error_code = "verification_cancelled"
+            if proc.is_alive():
+                proc.terminate()
+                terminated = True
+                proc.join(timeout=TERMINATE_GRACE_SECONDS)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=TERMINATE_GRACE_SECONDS)
+        elif got_data:
             try:
                 raw_msg = recv_conn.recv()
             except EOFError:
@@ -239,7 +255,16 @@ def _execute_in_spawned_process(
 
 
 class IsolatedVerificationWorker:
-    """Bounded async facade over process-isolated symbolic verification."""
+    """Bounded async facade over process-isolated symbolic verification.
+
+    Cancellation & semaphore invariant:
+    - Each acquired semaphore permit is released ONLY inside the executor future's
+      done-callback after `_execute_in_spawned_process()` has fully terminated,
+      joined, and closed the child process and pipe endpoints.
+    - Cancelling an awaiting coroutine immediately signals `cancel_event` so the
+      execution loop terminates the child process promptly without releasing the
+      permit early.
+    """
 
     def __init__(
         self,
@@ -252,6 +277,81 @@ class IsolatedVerificationWorker:
         self._max_concurrency = max(1, max_concurrency)
         self._semaphore = asyncio.Semaphore(self._max_concurrency)
         self._target_fn = target_fn
+        self._active_futures: set[asyncio.Future[Any]] = set()
+        self._active_cancel_events: set[threading.Event] = set()
+        self._in_flight: int = 0
+        self._closed: bool = False
+
+    @property
+    def timeout_seconds(self) -> float:
+        return self._timeout_seconds
+
+    @property
+    def max_concurrency(self) -> int:
+        return self._max_concurrency
+
+    @property
+    def in_flight(self) -> int:
+        return self._in_flight
+
+    async def aclose(self) -> None:
+        """Signal any in-flight workers to cancel and wait for clean process shutdown."""
+        self._closed = True
+        for ev in list(self._active_cancel_events):
+            ev.set()
+        pending = list(self._active_futures)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def _run_isolated(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, WorkerExecutionMeta]:
+        if self._closed:
+            return None, WorkerExecutionMeta(
+                execution_ms=0.0,
+                error_code="worker_closed",
+            )
+        await self._semaphore.acquire()
+        loop = asyncio.get_running_loop()
+        cancel_event = threading.Event()
+        self._in_flight += 1
+        self._active_cancel_events.add(cancel_event)
+
+        fn = functools.partial(
+            _execute_in_spawned_process,
+            payload,
+            timeout_seconds=self._timeout_seconds,
+            target_fn=self._target_fn,
+            cancel_event=cancel_event,
+        )
+        try:
+            future = loop.run_in_executor(None, fn)
+        except Exception:
+            self._active_cancel_events.discard(cancel_event)
+            self._in_flight = max(0, self._in_flight - 1)
+            self._semaphore.release()
+            raise
+
+        self._active_futures.add(future)
+        released = False
+
+        def _release_once(_fut: asyncio.Future[Any]) -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            self._active_futures.discard(_fut)
+            self._active_cancel_events.discard(cancel_event)
+            self._in_flight = max(0, self._in_flight - 1)
+            self._semaphore.release()
+
+        future.add_done_callback(_release_once)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
 
     async def verify_ir_isolated(
         self,
@@ -270,13 +370,7 @@ class IsolatedVerificationWorker:
             "target_spec": target_spec.model_dump(mode="json") if target_spec else None,
             "run_id": run_id or request_id,
         }
-        async with self._semaphore:
-            response, meta = await asyncio.to_thread(
-                _execute_in_spawned_process,
-                payload,
-                timeout_seconds=self._timeout_seconds,
-                target_fn=self._target_fn,
-            )
+        response, meta = await self._run_isolated(payload)
 
         if response is not None:
             try:
@@ -322,13 +416,7 @@ class IsolatedVerificationWorker:
             "op": "verify_legacy",
             "request": request.model_dump(mode="json"),
         }
-        async with self._semaphore:
-            response, meta = await asyncio.to_thread(
-                _execute_in_spawned_process,
-                payload,
-                timeout_seconds=self._timeout_seconds,
-                target_fn=self._target_fn,
-            )
+        response, meta = await self._run_isolated(payload)
 
         if response is not None:
             try:

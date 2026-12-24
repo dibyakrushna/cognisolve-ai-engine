@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     # Multi-question orchestration defaults
     solve_max_concurrency: int = Field(default=3, ge=1, le=10)
 
+    # Verification worker defaults (Stage B3.1)
+    # Note: On Windows, cold `spawn` + SymPy import can take several seconds per child process.
+    verification_worker_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
+    verification_worker_max_concurrency: int = Field(default=2, ge=1, le=8)
+
     # Evaluation defaults
     evaluation_enabled: bool = False
     evaluation_mode: Literal["offline", "runtime"] = "offline"

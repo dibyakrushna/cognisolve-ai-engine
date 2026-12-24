@@ -292,6 +292,7 @@ async def execute_stage3_verification(
     verifier: VerifierFn,
     isolated_worker: IsolatedVerificationWorker | None = None,
     verification_ir: Any | None = None,
+    allow_inprocess_ir_fallback: bool = False,
 ) -> tuple[VerificationResult, IRVerificationReport | None, dict[str, Any]]:
     """Shared B3 verification execution path for single- and multi-question services."""
     verify_applicable = is_verification_applicable(extraction)
@@ -348,8 +349,28 @@ async def execute_stage3_verification(
             worker_ms = worker_res.meta.execution_ms
             timed_out = worker_res.meta.timed_out
             err_code = worker_res.meta.error_code
-        else:
+        elif allow_inprocess_ir_fallback:
             ir_report = await asyncio.to_thread(verify_ir, ir, catalog, run_id=request_id)
+        else:
+            meta["verification_method"] = "ir_provenance"
+            meta["error_code"] = "worker_unavailable"
+            return (
+                VerificationResult(
+                    request_id=request_id,
+                    status=VerificationStatus.UNVERIFIABLE,
+                    method=VerificationMethod.NONE,
+                    reason="Isolated verification worker is unavailable.",
+                    proposed_answer=reasoning.reasoning.proposed_final_answer,
+                    details={
+                        "applicable": verify_applicable,
+                        "error_code": "worker_unavailable",
+                        "premise_verified": False,
+                        "provenance_mode": "ir_worker_unavailable",
+                    },
+                ),
+                None,
+                meta,
+            )
 
         meta["verification_method"] = "ir_provenance"
         meta["timed_out"] = timed_out

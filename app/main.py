@@ -16,6 +16,7 @@ from app.observability.langfuse_adapter import LangfuseAdapter
 from app.observability.langfuse_hook import NoOpLangfuseHook
 from app.providers.gemini import GoogleGenAIGeminiProvider
 from app.providers.openai import OpenAIReasoningProvider
+from app.verification.worker import IsolatedVerificationWorker
 
 logger = get_logger(__name__)
 
@@ -59,6 +60,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         await adapter.initialize()
         app.state.langfuse_hook = adapter
+    if getattr(app.state, "verification_worker", None) is None:
+        app.state.verification_worker = IsolatedVerificationWorker(
+            timeout_seconds=settings.verification_worker_timeout_seconds,
+            max_concurrency=settings.verification_worker_max_concurrency,
+        )
     logger.info(
         "Starting service",
         extra={
@@ -88,6 +94,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     extra={"error_type": type(exc).__name__},
                 )
             app.state.langfuse_hook = NoOpLangfuseHook()
+        verification_worker = getattr(app.state, "verification_worker", None)
+        if verification_worker is not None:
+            try:
+                await verification_worker.aclose()
+            except Exception as exc:
+                logger.warning(
+                    "Error while closing verification worker",
+                    extra={"error_type": type(exc).__name__},
+                )
+            app.state.verification_worker = None
         logger.info("Shutting down service", extra={"service": settings.app_name})
 
 
@@ -117,6 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.cost_tracker = ConfiguredCostTracker(
         parse_pricing_config(resolved_settings.model_pricing_json)
     )
+    app.state.verification_worker = None
 
     header_name = resolved_settings.correlation_id_header
 
