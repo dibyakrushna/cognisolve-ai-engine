@@ -154,7 +154,43 @@ def _ast_depth(node: ast.AST, current: int = 1) -> int:
     return max_d
 
 
-def _convert_ast_node(node: ast.AST, symbols: dict[str, sp.Symbol]) -> sp.Expr:
+def _validate_exact_log_domain(arg: sp.Expr, base: sp.Expr | None = None) -> None:
+    """Enforce exact real-domain positivity checks for log arguments and bases."""
+    if base is not None:
+        if not base.is_number:
+            raise UnsafeExpressionError(
+                "Logarithm base must be a provably positive real number not equal to 1."
+            )
+        if base.is_real is not True or base.is_positive is not True:
+            raise UnsafeExpressionError(
+                "Logarithm base must be a provably positive real number not equal to 1."
+            )
+        base_minus_one = sp.simplify(base - 1)
+        if base_minus_one.is_zero is not False:
+            raise UnsafeExpressionError(
+                "Logarithm base must be a provably positive real number not equal to 1."
+            )
+
+    if arg.is_number:
+        if arg.is_real is not True or arg.is_positive is not True:
+            raise UnsafeExpressionError(
+                "Logarithm argument must be a provably positive real number."
+            )
+
+
+def _validate_substituted_log_domains(expr: sp.Expr) -> None:
+    """Reject nonpositive or non-real log arguments introduced after substitution."""
+    for log_node in expr.atoms(sp.log):
+        if len(log_node.args) != 1:
+            raise UnsafeExpressionError("Unsupported logarithm form after substitution.")
+        _validate_exact_log_domain(log_node.args[0])
+
+
+def _convert_ast_node(
+    node: ast.AST,
+    symbols: dict[str, sp.Symbol],
+    subs_map: dict[sp.Symbol, sp.Expr] | None = None,
+) -> sp.Expr:
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
             raise UnsafeExpressionError("Only numeric constants are permitted.")
@@ -178,7 +214,7 @@ def _convert_ast_node(node: ast.AST, symbols: dict[str, sp.Symbol]) -> sp.Expr:
         return symbols[node.id]
 
     if isinstance(node, ast.UnaryOp):
-        operand = _convert_ast_node(node.operand, symbols)
+        operand = _convert_ast_node(node.operand, symbols, subs_map)
         if isinstance(node.op, ast.UAdd):
             return operand
         if isinstance(node.op, ast.USub):
@@ -188,8 +224,8 @@ def _convert_ast_node(node: ast.AST, symbols: dict[str, sp.Symbol]) -> sp.Expr:
     if isinstance(node, ast.BinOp):
         if not isinstance(node.op, _ALLOWED_BINOPS):
             raise UnsafeExpressionError(f"Unsupported binary operator: {type(node.op).__name__}")
-        left = _convert_ast_node(node.left, symbols)
-        right = _convert_ast_node(node.right, symbols)
+        left = _convert_ast_node(node.left, symbols, subs_map)
+        right = _convert_ast_node(node.right, symbols, subs_map)
         if isinstance(node.op, ast.Add):
             return left + right
         if isinstance(node.op, ast.Sub):
@@ -202,15 +238,25 @@ def _convert_ast_node(node: ast.AST, symbols: dict[str, sp.Symbol]) -> sp.Expr:
             return left / right
         if isinstance(node.op, ast.Pow):
             # Guard against huge exponents (e.g. 9**9**9) that could exhaust CPU/RAM.
-            if right.is_number:
+            exp_expr = (
+                right.subs(subs_map) if (not right.is_number and subs_map is not None) else right
+            )
+            if exp_expr.is_number:
                 try:
-                    exp_val = complex(right.evalf())
+                    exp_val = complex(exp_expr.evalf())
                 except Exception as exc:
                     raise UnsafeExpressionError("Exponent could not be evaluated safely.") from exc
                 if abs(exp_val.imag) > 1e-12 or abs(exp_val.real) > MAX_EXPONENT_MAGNITUDE:
                     raise UnsafeExpressionError(
                         f"Exponent magnitude exceeds limit of {MAX_EXPONENT_MAGNITUDE}."
                     )
+                base_check = (
+                    left.subs(subs_map) if (not left.is_number and subs_map is not None) else left
+                )
+                if base_check.is_number and base_check == 0 and exp_val.real <= 0:
+                    raise UnsafeExpressionError("Zero base with nonpositive exponent is undefined.")
+                if not right.is_number and subs_map is not None:
+                    return base_check**exp_expr
             else:
                 raise UnsafeExpressionError("Non-numeric exponents are not supported in safe mode.")
             return left**right
@@ -218,16 +264,30 @@ def _convert_ast_node(node: ast.AST, symbols: dict[str, sp.Symbol]) -> sp.Expr:
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name) or node.func.id not in _ALLOWED_FUNCTIONS:
             raise UnsafeExpressionError("Disallowed function call or attribute access.")
-        if node.keywords or len(node.args) != 1:
+        if node.keywords:
+            raise UnsafeExpressionError("Keyword arguments are not permitted.")
+        if node.func.id == "log" and len(node.args) == 2:
+            arg = _convert_ast_node(node.args[0], symbols, subs_map)
+            base = _convert_ast_node(node.args[1], symbols, subs_map)
+            arg_check = arg.subs(subs_map) if (not arg.is_number and subs_map is not None) else arg
+            _validate_exact_log_domain(arg_check, base)
+            return sp.log(arg) / sp.log(base)
+        if len(node.args) != 1:
             raise UnsafeExpressionError("Allowlisted functions accept exactly one positional arg.")
-        arg = _convert_ast_node(node.args[0], symbols)
+        arg = _convert_ast_node(node.args[0], symbols, subs_map)
+        if node.func.id == "log":
+            arg_check = arg.subs(subs_map) if (not arg.is_number and subs_map is not None) else arg
+            _validate_exact_log_domain(arg_check)
         return _ALLOWED_FUNCTIONS[node.func.id](arg)
 
     raise UnsafeExpressionError(f"Disallowed syntax construct: {type(node).__name__}")
 
 
-def safe_parse_expression(raw: str) -> tuple[sp.Expr, dict[str, sp.Symbol]]:
-    """Parse a mathematical string into a SymPy expression using a strict AST allowlist."""
+def _safe_parse_expression_impl(
+    raw: str,
+    subs_map: dict[sp.Symbol, sp.Expr] | None = None,
+) -> tuple[sp.Expr, dict[str, sp.Symbol]]:
+    """Internal AST-allowlisted parser with optional substitution-aware exponent checks."""
     if not raw or not raw.strip():
         raise UnsafeExpressionError("Expression is empty.")
     if len(raw) > MAX_INPUT_LENGTH:
@@ -248,8 +308,21 @@ def safe_parse_expression(raw: str) -> tuple[sp.Expr, dict[str, sp.Symbol]]:
         raise UnsafeExpressionError(f"Expression exceeds max nesting depth of {MAX_AST_DEPTH}.")
 
     symbols: dict[str, sp.Symbol] = {}
-    expr = _convert_ast_node(tree.body, symbols)
+    expr = _convert_ast_node(tree.body, symbols, subs_map)
     return expr, symbols
+
+
+def safe_parse_expression(raw: str) -> tuple[sp.Expr, dict[str, sp.Symbol]]:
+    """Parse a mathematical string into a SymPy expression using a strict AST allowlist."""
+    return _safe_parse_expression_impl(raw, subs_map=None)
+
+
+def _safe_parse_expression_for_substitution(
+    raw: str,
+    subs_map: dict[sp.Symbol, sp.Expr],
+) -> tuple[sp.Expr, dict[str, sp.Symbol]]:
+    """Parse an equation side strictly for check_type='substitution' with bounded exponents."""
+    return _safe_parse_expression_impl(raw, subs_map=subs_map)
 
 
 def _collect_ast_divisors(raw: str) -> list[sp.Expr]:
@@ -360,10 +433,42 @@ def _extract_nonzero_expressions(equations: list[str]) -> list[sp.Expr]:
     return nonzero
 
 
+MAX_POLY_DEGREE = 6
+MAX_POLY_TERMS = 10
+
+
+def _is_nonzero_univariate_poly(expr: sp.Expr) -> bool | None:
+    """Return True iff expr is an exact univariate QQ polynomial with no real roots."""
+    if len(expr.free_symbols) != 1:
+        return None
+    var = next(iter(expr.free_symbols))
+    try:
+        poly = sp.Poly(expr, var, domain=sp.QQ)
+        deg = poly.degree()
+        if deg < 1 or deg > MAX_POLY_DEGREE:
+            return None
+        terms = poly.terms()
+        if len(terms) > MAX_POLY_TERMS:
+            return None
+        for _, coeff in terms:
+            if not isinstance(coeff, sp.Rational):
+                return None
+            if len(str(abs(coeff.p))) > MAX_INTEGER_DIGITS or len(str(abs(coeff.q))) > MAX_INTEGER_DIGITS:
+                return None
+        roots = sp.real_roots(poly)
+        if len(roots) == 0:
+            return True
+    except Exception:
+        return None
+    return None
+
+
 def _is_nonzero_expr(
     expr: sp.Expr,
     positive_syms: set[str],
     nonzero_exprs: list[sp.Expr] | None = None,
+    *,
+    allow_real_poly_nonzero: bool = False,
 ) -> bool | None:
     """Return True if provably nonzero, False if zero, None if conditional/unknown."""
     simplified = sp.simplify(expr)
@@ -381,12 +486,20 @@ def _is_nonzero_expr(
                 return True
         if isinstance(simplified, sp.Mul):
             factor_checks = [
-                _is_nonzero_expr(arg, positive_syms, nonzero_exprs) for arg in simplified.args
+                _is_nonzero_expr(
+                    arg,
+                    positive_syms,
+                    nonzero_exprs,
+                    allow_real_poly_nonzero=allow_real_poly_nonzero,
+                )
+                for arg in simplified.args
             ]
             if any(check is False for check in factor_checks):
                 return False
             if all(check is True for check in factor_checks):
                 return True
+    if allow_real_poly_nonzero and _is_nonzero_univariate_poly(simplified) is True:
+        return True
     return None
 
 
@@ -1228,14 +1341,21 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
         if raw_divisors:
             conditional_divs: list[str] = []
             for div_expr in raw_divisors:
-                nz = _is_nonzero_expr(div_expr, pos_syms, nonzero_exprs)
+                nz = _is_nonzero_expr(
+                    div_expr,
+                    pos_syms,
+                    nonzero_exprs,
+                    allow_real_poly_nonzero=True,
+                )
                 if nz is False:
                     denom_ok = False
                     denom_reason = "zero_denominator"
                     bad_denoms = [str(sp.simplify(div_expr))]
                     break
                 if nz is None:
-                    conditional_divs.append(str(sp.simplify(div_expr)))
+                    denom_str = str(sp.simplify(div_expr))
+                    if denom_str not in conditional_divs:
+                        conditional_divs.append(denom_str)
             if denom_ok is True and conditional_divs:
                 denom_ok = None
                 denom_reason = "conditional_nonzero_denominator"
@@ -1332,8 +1452,8 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
                 proposed_answer=request.proposed_answer,
             )
         try:
-            lhs, _ = safe_parse_expression(parts[0])
-            rhs, _ = safe_parse_expression(parts[1])
+            # Parse proposed answer and substitution values FIRST using the strict parser
+            # so substitution values cannot smuggle symbolic exponents or bypass limits.
             val, _ = safe_parse_expression(request.proposed_answer)
             var_sym = sp.Symbol(request.variable)
             subs_map: dict[sp.Symbol, sp.Expr] = {var_sym: val}
@@ -1342,8 +1462,12 @@ def verify_math_claim(request: VerificationRequest) -> VerificationResult:
                     raise UnsafeExpressionError(f"Substitution variable '{k}' is not allowed.")
                 k_val, _ = safe_parse_expression(raw_v)
                 subs_map[sp.Symbol(k)] = k_val
+            lhs, _ = _safe_parse_expression_for_substitution(parts[0], subs_map)
+            rhs, _ = _safe_parse_expression_for_substitution(parts[1], subs_map)
             lhs_sub = lhs.subs(subs_map)
             rhs_sub = rhs.subs(subs_map)
+            _validate_substituted_log_domains(lhs_sub)
+            _validate_substituted_log_domains(rhs_sub)
         except UnsafeExpressionError as exc:
             return VerificationResult(
                 request_id=req_id,
